@@ -2,7 +2,8 @@
 
 A collection of quality-of-life mods for the PC (Steam) version of *ELDEN RING*, written in C.
 For `er_param` and its dependants: target game patch 1.12 or later, including *Shadow of the Erdtree*.
-For other mods: support all game patches.
+For `nightreign_graces`: Steam game patch 1.17.2.
+For the remaining mods: support all game patches.
 
 Each mod is built as a standalone DLL. Load the DLLs into the game with your preferred DLL loader/injector.
 
@@ -67,6 +68,12 @@ The `[alter_count]` section changes the drop quantity of specific items:
 - `count` — the quantity granted per drop.
 
 `itemlot_rate.zhCN.ini` is a Simplified-Chinese-commented copy of the same file kept for reference; the mod only reads `itemlot_rate.ini`.
+
+### nightreign_graces
+
+Automatically discovers a Site of Grace within 5 m. Interacting with it skips the normal sit-down and stand-up transitions. The game still restores your character and resets the area before opening the menu, with its usual fade while the area resets. Special menu actions retain their own animations.
+
+Set `auto_recover=1` under `[nightreign_graces]` in `nightreign_graces.ini`, next to the DLL, to restore character status, spell charges, and flasks on approach. This option defaults to `0`. Enemies keep their current state during proximity recovery. Move at least 7 m away from the grace before reentering the 5 m range to trigger it again.
 
 ### no_dup_loot
 
