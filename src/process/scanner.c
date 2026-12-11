@@ -105,10 +105,71 @@ uint8_t *sig_scan_without_mask(void *base, size_t data_size, const uint8_t *pat,
     return NULL;
 }
 
+static bool match_masked(const uint8_t *data, const uint8_t *pat, const uint8_t *mask,
+                         size_t start, size_t end) {
+    for (size_t i = start; i < end; i++) {
+        uint8_t m = mask[i];
+        if (m == 0) {
+            continue;
+        }
+        if (m == 0xFF) {
+            if (data[i] != pat[i]) {
+                return false;
+            }
+        } else if ((data[i] & m) != (pat[i] & m)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 uint8_t *sig_scan_with_mask(void *base, size_t data_size, const uint8_t *pat, const uint8_t *mask, size_t pat_size) {
     if (base == NULL || pat == NULL || mask == NULL || pat_size == 0 || pat_size > data_size) return NULL;
     ssize_t badchar[BM_DATA_MAX_LEN];
     uint8_t *data = base;
+    size_t max_s = data_size - pat_size;
+
+    /* Find the longest contiguous exact-byte run to use as a fast Boyer-Moore anchor. */
+    size_t anchor_off = 0, anchor_len = 0;
+    size_t cur_off = 0, cur_len = 0;
+    for (size_t i = 0; i < pat_size; i++) {
+        if (mask[i] == 0xFF) {
+            if (cur_len == 0) {
+                cur_off = i;
+            }
+            cur_len++;
+            if (cur_len > anchor_len) {
+                anchor_off = cur_off;
+                anchor_len = cur_len;
+            }
+        } else {
+            cur_len = 0;
+        }
+    }
+
+    if (anchor_len >= 2) {
+        const uint8_t *anchor_pat = pat + anchor_off;
+        const uint8_t *search = data + anchor_off;
+        bad_data_heuristic(anchor_pat, NULL, anchor_len, badchar);
+
+        size_t s = 0;
+        while (s <= max_s) {
+            ssize_t j = (ssize_t)anchor_len - 1;
+            while (j >= 0 && anchor_pat[j] == search[s + j]) {
+                j--;
+            }
+            if (j < 0) {
+                if (match_masked(data + s, pat, mask, 0, anchor_off) &&
+                    match_masked(data + s, pat, mask, anchor_off + anchor_len, pat_size)) {
+                    return data + s;
+                }
+                s += 1;
+            } else {
+                s += (size_t)max(1, j - badchar[search[s + j]]);
+            }
+        }
+        return NULL;
+    }
 
     /* Fill the bad character array by calling
        the preprocessing function badCharHeuristic()
@@ -117,7 +178,7 @@ uint8_t *sig_scan_with_mask(void *base, size_t data_size, const uint8_t *pat, co
 
     size_t s = 0; // s is shift of the pattern with
     // respect to text
-    while (s <= data_size - pat_size) {
+    while (s <= max_s) {
         ssize_t j = (ssize_t)pat_size - 1;
 
         /* Keep reducing index j of pattern while
@@ -143,25 +204,8 @@ uint8_t *sig_scan_with_mask(void *base, size_t data_size, const uint8_t *pat, co
            shift, then index j will become -1 after
            the above loop */
         if (j < 0) {
-            /* printf("\n pattern occurs at shift = %zx", s); */
             return data + s;
-
-            /* Shift the pattern so that the next
-               character in text aligns with the last
-               occurrence of it in pattern.
-               The condition s+m < n is necessary for
-               the case when pattern occurs at the end
-               of text */
-            /* s += s + pat_size < data_size ? pat_size - badchar[data[s + pat_size]] : 1; */
         } else
-        /* Shift the pattern so that the bad character
-           in text aligns with the last occurrence of
-           it in pattern. The max function is used to
-           make sure that we get a positive shift.
-           We may get a negative shift if the last
-           occurrence  of bad character in pattern
-           is on the right side of the current
-           character. */
             s += (size_t)max(1, j - badchar[data[s + j]]);
     }
     return NULL;
@@ -280,11 +324,21 @@ size_t sig_build_pattern_with_mask(const char *pattern, uint8_t *out_pattern, ui
 
 uint8_t *sig_scan(void *base, size_t size, const char *pattern) {
     if (base == NULL || pattern == NULL || pattern[0] == 0) return NULL;
-    size_t out_size = 64;
-    uint8_t *out_pattern;
-    uint8_t *out_mask;
-    size_t pattern_size;
-    for (;;) {
+    uint8_t stack_pattern[128];
+    uint8_t stack_mask[128];
+    uint8_t *out_pattern = stack_pattern;
+    uint8_t *out_mask = stack_mask;
+    size_t out_size = sizeof(stack_pattern);
+    size_t pattern_size = sig_build_pattern_with_mask(pattern, out_pattern, out_mask, out_size);
+    if (pattern_size == (size_t)-2) {
+        return NULL;
+    }
+    while (pattern_size == (size_t)-1) {
+        if (out_pattern != stack_pattern) {
+            LocalFree(out_pattern);
+            LocalFree(out_mask);
+        }
+        out_size <<= 1;
         out_pattern = LocalAlloc(0, out_size);
         out_mask = LocalAlloc(0, out_size);
         if (out_pattern == NULL || out_mask == NULL) {
@@ -298,13 +352,6 @@ uint8_t *sig_scan(void *base, size_t size, const char *pattern) {
             LocalFree(out_mask);
             return NULL;
         }
-        if (pattern_size == (size_t)-1) {
-            LocalFree(out_pattern);
-            LocalFree(out_mask);
-            out_size <<= 1;
-            continue;
-        }
-        break;
     }
     bool any_mask_not_0xff = false;
     for (size_t i = 0; i < pattern_size; i++) {
@@ -314,7 +361,9 @@ uint8_t *sig_scan(void *base, size_t size, const char *pattern) {
         }
     }
     uint8_t *res = any_mask_not_0xff ? sig_scan_with_mask(base, size, out_pattern, out_mask, pattern_size) : sig_scan_without_mask(base, size, out_pattern, pattern_size);
-    LocalFree(out_pattern);
-    LocalFree(out_mask);
+    if (out_pattern != stack_pattern) {
+        LocalFree(out_pattern);
+        LocalFree(out_mask);
+    }
     return res;
 }
