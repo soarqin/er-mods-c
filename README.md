@@ -71,7 +71,7 @@ The `[alter_count]` section changes the drop quantity of specific items:
 
 ### nightreign_graces
 
-Automatically discovers a Site of Grace within 5 m. Interacting with it skips the normal sit-down and stand-up transitions. The game still restores your character and resets the area before opening the menu, with its usual fade while the area resets. Special menu actions retain their own animations.
+Automatically discovers a Site of Grace within 5 m. You stay standing while using the grace menu, including at Roundtable Hold. The usual fade, character recovery, and area reset still run. Talking to Melina switches you to the seated pose while she is present so her dialogue and level-up animations play normally.
 
 Set `auto_recover=1` under `[nightreign_graces]` in `nightreign_graces.ini`, next to the DLL, to restore character status, spell charges, and flasks on approach. This option defaults to `0`. Enemies keep their current state during proximity recovery. Move at least 7 m away from the grace before reentering the 5 m range to trigger it again.
 

@@ -10,6 +10,8 @@
 #include <process/image.h>
 #include <process/scanner.h>
 
+#include "rest.h"
+
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shlwapi.h>
@@ -38,7 +40,6 @@ enum {
     CHR_MODULES = 0x190,
     CHR_DATA_MODULE = 0,
     CHR_HP = 0x138,
-    CLIP_ANIMATION_NAME = 0x98,
     GAME_MODE_STATE = 0x0c,
     GAME_MODE_LOADING = 6,
 };
@@ -79,8 +80,7 @@ static const uint8_t *previous_player;
 static recovered_grace_t recovered[16];
 static size_t recovered_count;
 
-/* Fast rest transition */
-static void (*original_clip_update)(uint8_t *clip, void *context, float delta_time);
+static clip_activate_fn original_clip_activate;
 
 static inline void *rel32_target(uint8_t *displacement) {
     int32_t offset;
@@ -219,34 +219,8 @@ static asset_handle_t *resolve_detour(
     return original_resolve(grace, handle, entity_id, asset_id);
 }
 
-static bool is_grace_transition(const char *s) {
-    // Basic sit/stand pairs for normal, alternate, and Roundtable graces:
-    // a000_068010/12, a000_068020/22, a000_068040/42.
-    // Other clips still run at normal speed, including Melina and special menu actions.
-    if (s[0] != 'a' || s[1] != '0' || s[2] != '0' || s[3] != '0' ||
-        s[4] != '_' || s[5] != '0' || s[6] != '6' || s[7] != '8' ||
-        s[8] != '0') {
-        return false;
-    }
-    char group = s[9];
-    if (group != '1' && group != '2' && group != '4') {
-        return false;
-    }
-    char variant = s[10];
-    return (variant == '0' || variant == '2') && s[11] == '\0';
-}
-
-static void update_clip(uint8_t *clip, void *context, float delta_time) {
-    if (delta_time > 0.0f && delta_time < 4.0f) {
-        // Havok stores the animation name as an hkStringPtr with an ownership bit.
-        const char *animation =
-            (const char *)(*(uintptr_t *)(clip + CLIP_ANIMATION_NAME) & ~(uintptr_t)1);
-        if (animation && is_grace_transition(animation)) {
-            // Finish the clip through Havok so its events and the native reset still run.
-            delta_time = 4.0f;
-        }
-    }
-    original_clip_update(clip, context, delta_time);
+static void activate_clip(grace_clip_t *clip, void *context) {
+    activate_grace_clip(clip, context, original_clip_activate);
 }
 
 static bool init_recovery(void) {
@@ -291,11 +265,11 @@ static bool install_hooks(bool auto_recover) {
     uint8_t *mode = scan_unique(
         "48 8B 05 ?? ?? ?? ?? 40 B5 01 48 85 C0 75 2E "
         "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 4C 8B C8 4C 8D 05");
-    // hkbClipGenerator::update(hkbContext const&, float).
-    void *clip_update = scan_unique(
-        "48 8B C4 48 89 58 10 57 48 81 EC B0 00 00 00 "
-        "48 8B D9 0F 29 78 D8 48 8B 89 D8 00 00 00 0F 28 FA 48 8B FA");
-    if (!update || !position || !transform || !ignite || !world || !mode || !clip_update) {
+    // hkbClipGenerator::activate(hkbContext const&).
+    void *clip_activate = scan_unique(
+        "40 53 56 57 41 55 48 83 EC 28 48 8B 02 48 8B F9 "
+        "48 8B 89 A0 00 00 00 4C 89 74 24 60");
+    if (!update || !position || !transform || !ignite || !world || !mode || !clip_activate) {
         return false;
     }
 
@@ -309,8 +283,8 @@ static bool install_hooks(bool auto_recover) {
 
     return MH_CreateHook(rel32_target(update + 24), (void *)resolve_detour,
                          (void **)&original_resolve) == MH_OK &&
-           MH_CreateHook(clip_update, (void *)update_clip,
-                         (void **)&original_clip_update) == MH_OK;
+           MH_CreateHook(clip_activate, (void *)activate_clip,
+                         (void **)&original_clip_activate) == MH_OK;
 }
 
 static bool find_game_code(void) {
