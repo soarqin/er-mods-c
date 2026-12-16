@@ -71,9 +71,21 @@ The `[alter_count]` section changes the drop quantity of specific items:
 
 ### nightreign_graces
 
-Automatically discovers a Site of Grace within 5 m. You stay standing while using the grace menu, including at Roundtable Hold. The usual fade, character recovery, and area reset still run. Talking to Melina switches you to the seated pose while she is present so her dialogue and level-up animations play normally.
+By default, you discover a Site of Grace when you come within 5 m. Set `auto_ignite=0` to require the usual touch prompt. One interaction discovers the grace instantly and skips the touching animation. Interact again to rest.
 
-Set `auto_recover=1` under `[nightreign_graces]` in `nightreign_graces.ini`, next to the DLL, to restore character status, spell charges, and flasks on approach. This option defaults to `0`. Enemies keep their current state during proximity recovery. Move at least 7 m away from the grace before reentering the 5 m range to trigger it again.
+You stay standing in the grace menu, including at Roundtable Hold. Resting still triggers the usual fade, recovery, and area reset. Talking to Melina switches you to the seated pose while she is present so her dialogue and level-up animations play normally.
+
+Edit `[nightreign_graces]` in `nightreign_graces.ini` next to the DLL and restart the game to apply changes.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `auto_ignite` | `1` | Discover graces automatically. Set to `0` for manual discovery. |
+| `ignite_distance` | `5` | Automatic discovery range in meters. Manual interaction keeps its normal range. |
+| `auto_recover` | `0` | Set to `1` to restore character status, spell charges, and flasks near discovered graces. Enemies keep their current state. |
+| `recover_distance` | `5` | Enter this range in meters to trigger automatic recovery. |
+| `recover_reset_distance` | `7` | Move this far away in meters before the same grace can restore you again. |
+
+Distances accept decimals from 0.01 to 1000 m. Missing or invalid settings use their defaults. If the reset distance is at or below the recovery distance, the mod uses the recovery distance plus 2 m.
 
 ### no_dup_loot
 

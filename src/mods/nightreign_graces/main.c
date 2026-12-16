@@ -10,11 +10,12 @@
 #include <process/image.h>
 #include <process/scanner.h>
 
-#include "rest.h"
-
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shlwapi.h>
+
+#include "config.h"
+#include "rest.h"
 
 #include <float.h>
 #include <stdbool.h>
@@ -44,9 +45,6 @@ enum {
     GAME_MODE_LOADING = 6,
 };
 
-static const float ENTER_DISTANCE_SQ = 25.0f;
-static const float EXIT_DISTANCE_SQ = 49.0f;
-
 typedef struct {
     uint8_t *assets[2];
 } asset_handle_t;
@@ -75,7 +73,7 @@ static uint8_t **world_chr_man;
 static uint8_t **game_mode;
 static uint32_t *ignition_request;
 static const void *grace_update_return;
-static bool proximity_recovery;
+static grace_config_t config;
 static const uint8_t *previous_player;
 static recovered_grace_t recovered[16];
 static size_t recovered_count;
@@ -115,7 +113,7 @@ static void recover_in_range(uint32_t entity, const float *position,
         recovered_grace_t *entry = &recovered[i];
         bool same = entry->entity == entity;
         float entry_distance = same ? distance : distance_squared(entry->position, player_pos);
-        if (entry_distance >= EXIT_DISTANCE_SQ) {
+        if (entry_distance >= config.recover_reset_distance_sq) {
             *entry = recovered[--recovered_count];
             continue;
         }
@@ -125,7 +123,7 @@ static void recover_in_range(uint32_t entity, const float *position,
         }
         ++i;
     }
-    if (!already_recovered && distance <= ENTER_DISTANCE_SQ &&
+    if (!already_recovered && distance <= config.recover_distance_sq &&
         recovered_count < ARRAYSIZE(recovered)) {
         reset_character();
         reset_magic_charges();
@@ -150,13 +148,13 @@ static NG_NOINLINE void check_grace_distance(const uint8_t *player, const asset_
     }
 
     if (!lit) {
-        if (distance <= ENTER_DISTANCE_SQ) {
+        if (distance <= config.ignite_distance_sq) {
             // The normal discovery callback writes this request for the next grace update.
             *ignition_request = entity;
         }
         return;
     }
-    if (recovered_count > 0 || distance <= ENTER_DISTANCE_SQ) {
+    if (recovered_count > 0 || distance <= config.recover_distance_sq) {
         recover_in_range(entity, position, player_pos, distance, player);
     }
 }
@@ -171,11 +169,11 @@ static void on_grace_resolved(const uint8_t *grace, const asset_handle_t *result
         }
     }
 
-    if (!result) {
+    if (!result || grace[GRACE_DISABLED]) {
         return;
     }
     bool lit = *(const int32_t *)(grace + GRACE_LEVEL) > 0;
-    if ((lit && !proximity_recovery) || (!lit && *ignition_request) || grace[GRACE_DISABLED]) {
+    if (lit ? !config.auto_recover : (!ignition_request || *ignition_request)) {
         return;
     }
 
@@ -244,7 +242,7 @@ static bool init_recovery(void) {
     return true;
 }
 
-static bool install_hooks(bool auto_recover) {
+static bool install_proximity_hook(void) {
     // Limit the shared asset resolver hook to the per-frame bonfire condition check.
     uint8_t *update = scan_unique(
         "4C 8D 4B 28 40 88 7B 3C 4C 8D 43 20 48 8B CB "
@@ -256,35 +254,45 @@ static bool install_hooks(bool auto_recover) {
     uint8_t *transform = scan_unique(
         "40 53 48 83 EC 60 0F 28 05 ?? ?? ?? ?? 48 8B DA "
         "0F 28 0D ?? ?? ?? ?? 48 8B 41 08 0F 29 02");
-    uint8_t *ignite = scan_unique(
-        "8B 01 89 05 ?? ?? ?? ?? C3 ?? ?? ?? ?? ?? ?? ?? "
-        "8B 01 F3 0F 11 0D ?? ?? ?? ?? 89 05");
     uint8_t *world = scan_unique(
         "48 8B 05 ?? ?? ?? ?? 48 8B 88 08 E5 01 00 48 85 C9 74 08 "
         "8B 53 48 E8 ?? ?? ?? ?? 48 8D 8C 24 80 00 00 00");
     uint8_t *mode = scan_unique(
         "48 8B 05 ?? ?? ?? ?? 40 B5 01 48 85 C0 75 2E "
         "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 4C 8B C8 4C 8D 05");
-    // hkbClipGenerator::activate(hkbContext const&).
-    void *clip_activate = scan_unique(
-        "40 53 56 57 41 55 48 83 EC 28 48 8B 02 48 8B F9 "
-        "48 8B 89 A0 00 00 00 4C 89 74 24 60");
-    if (!update || !position || !transform || !ignite || !world || !mode || !clip_activate) {
+    if (!update || !position || !transform || !world || !mode) {
         return false;
+    }
+    if (config.auto_ignite) {
+        uint8_t *ignite = scan_unique(
+            "8B 01 89 05 ?? ?? ?? ?? C3 ?? ?? ?? ?? ?? ?? ?? "
+            "8B 01 F3 0F 11 0D ?? ?? ?? ?? 89 05");
+        if (!ignite) {
+            return false;
+        }
+        ignition_request = rel32_target(ignite + 4);
     }
 
     player_position = (float *(*)(const uint8_t *, float *))position;
     asset_transform = (transform_t *(*)(const asset_handle_t *, transform_t *))transform;
     world_chr_man = rel32_target(world + 3);
     game_mode = rel32_target(mode + 3);
-    ignition_request = rel32_target(ignite + 4);
     grace_update_return = update + 28;
-    proximity_recovery = auto_recover;
 
     return MH_CreateHook(rel32_target(update + 24), (void *)resolve_detour,
-                         (void **)&original_resolve) == MH_OK &&
-           MH_CreateHook(clip_activate, (void *)activate_clip,
-                         (void **)&original_clip_activate) == MH_OK;
+                         (void **)&original_resolve) == MH_OK;
+}
+
+static bool install_hooks(void) {
+    // hkbClipGenerator::activate(hkbContext const&).
+    void *clip_activate = scan_unique(
+        "40 53 56 57 41 55 48 83 EC 28 48 8B 02 48 8B F9 "
+        "48 8B 89 A0 00 00 00 4C 89 74 24 60");
+    if (!clip_activate || MH_CreateHook(clip_activate, (void *)activate_clip,
+                                        (void **)&original_clip_activate) != MH_OK) {
+        return false;
+    }
+    return (!config.auto_ignite && !config.auto_recover) || install_proximity_hook();
 }
 
 static bool find_game_code(void) {
@@ -317,14 +325,14 @@ static bool find_game_code(void) {
     return false;
 }
 
-static bool read_auto_recover(HMODULE module) {
+static grace_config_t load_config(HMODULE module) {
     wchar_t path[MAX_PATH];
     DWORD length = GetModuleFileNameW(module, path, ARRAYSIZE(path));
     if (length == 0 || length >= ARRAYSIZE(path) ||
         !PathRemoveFileSpecW(path) || !PathAppendW(path, L"nightreign_graces.ini")) {
-        return false;
+        return read_grace_config(NULL);
     }
-    return GetPrivateProfileIntW(L"nightreign_graces", L"auto_recover", 0, path) == 1;
+    return read_grace_config(path);
 }
 
 static bool init(HMODULE module) {
@@ -336,12 +344,12 @@ static bool init(HMODULE module) {
         return false;
     }
 
-    bool auto_recover = read_auto_recover(module);
-    if (auto_recover && !init_recovery()) {
+    config = load_config(module);
+    if (config.auto_recover && !init_recovery()) {
         OutputDebugStringA("[nightreign_graces] Proximity recovery is unavailable.\n");
-        auto_recover = false;
+        config.auto_recover = false;
     }
-    if (!install_hooks(auto_recover) || MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
+    if (!install_hooks() || MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
         MH_Uninitialize();
         OutputDebugStringA("[nightreign_graces] Could not install grace hooks.\n");
         return false;

@@ -1,3 +1,5 @@
+#define WIN32_LEAN_AND_MEAN
+#include <mods/nightreign_graces/config.h>
 #include <mods/nightreign_graces/rest.h>
 
 #include <stdio.h>
@@ -12,13 +14,65 @@ static void capture(grace_clip_t *clip, void *context) {
     *(grace_clip_t *)context = *clip;
 }
 
+static int test_config(const wchar_t *path) {
+    grace_config_t config = read_grace_config(path);
+    CHECK(config.auto_ignite && !config.auto_recover);
+    CHECK(config.ignite_distance_sq == 25 && config.recover_distance_sq == 25);
+    CHECK(config.recover_reset_distance_sq == 49);
+
+    // Existing INI files have only auto_recover.
+    const wchar_t *section = L"nightreign_graces";
+    CHECK(WritePrivateProfileStringW(section, L"auto_recover", L"1", path));
+    config = read_grace_config(path);
+    CHECK(config.auto_ignite && config.auto_recover);
+
+    CHECK(WritePrivateProfileStringW(section, L"auto_ignite", L"0", path));
+    CHECK(WritePrivateProfileStringW(section, L"ignite_distance", L"4.5", path));
+    CHECK(WritePrivateProfileStringW(section, L"recover_distance", L"2.5", path));
+    CHECK(WritePrivateProfileStringW(section, L"recover_reset_distance", L"6", path));
+    config = read_grace_config(path);
+    CHECK(!config.auto_ignite && config.auto_recover);
+    CHECK(config.ignite_distance_sq == 20.25f && config.recover_distance_sq == 6.25f);
+    CHECK(config.recover_reset_distance_sq == 36);
+
+    CHECK(WritePrivateProfileStringW(section, L"auto_recover", L"false", path));
+    CHECK(WritePrivateProfileStringW(section, L"recover_distance", L"6", path));
+    config = read_grace_config(path);
+    CHECK(!config.auto_ignite && !config.auto_recover);
+    CHECK(config.recover_reset_distance_sq == 64);
+
+    CHECK(WritePrivateProfileStringW(section, L"auto_ignite", L"invalid", path));
+    CHECK(WritePrivateProfileStringW(section, L"ignite_distance", L"0", path));
+    CHECK(WritePrivateProfileStringW(section, L"recover_distance", L"nan", path));
+    CHECK(WritePrivateProfileStringW(section, L"recover_reset_distance", L"8m", path));
+    config = read_grace_config(path);
+    CHECK(config.auto_ignite && !config.auto_recover);
+    CHECK(config.ignite_distance_sq == 25 && config.recover_distance_sq == 25);
+    CHECK(config.recover_reset_distance_sq == 49);
+    return 0;
+}
+
 int main(void) {
+    wchar_t temp[MAX_PATH], path[MAX_PATH];
+    DWORD length = GetTempPathW(ARRAYSIZE(temp), temp);
+    CHECK(length && length < ARRAYSIZE(temp));
+    CHECK(GetTempFileNameW(temp, L"ng", 0, path));
+    int result = test_config(path);
+    CHECK(DeleteFileW(path));
+    CHECK(result == 0);
+
+    _Alignas(2) char discovery[] = "a000_068000";
+    grace_clip_t touch = {.animation_name = (uintptr_t)discovery, .mode = CLIP_SINGLE_PLAY, .binding = 883};
+    grace_clip_t seen;
+    activate_grace_clip(&touch, &seen, capture);
+    CHECK(calls == 1 && seen.binding == 883 && seen.mode == CLIP_SINGLE_PLAY);
+    CHECK(seen.enforced_duration > 0.0f && seen.enforced_duration < 0.004f);
+
     static const struct {
         int16_t binding;
         char group;
     } rests[] = {{887, '1'}, {890, '2'}, {898, '4'}};
     _Alignas(2) char name[] = "a000_068010";
-    grace_clip_t seen;
     for (size_t i = 0; i < sizeof(rests) / sizeof(rests[0]); ++i) {
         name[9] = rests[i].group;
         for (int phase = 0; phase < 3; ++phase) {
@@ -53,6 +107,8 @@ int main(void) {
         int16_t binding;
         uint8_t mode;
     } native[] = {
+        {"a000_068001", 884, CLIP_SINGLE_PLAY}, {"a000_068002", 885, CLIP_SINGLE_PLAY},
+        {"a000_068000", 886, CLIP_SINGLE_PLAY}, {"a000_068000", 883, CLIP_LOOPING},
         {"a000_068201", 887, CLIP_LOOPING}, {"a000_068210", 886, CLIP_SINGLE_PLAY},
         {"a000_068023", 892, CLIP_SINGLE_PLAY}, {"a000_068041x", 898, CLIP_LOOPING},
         {"a000_068011", 890, CLIP_LOOPING}, {"a000_068011", -1, CLIP_LOOPING},

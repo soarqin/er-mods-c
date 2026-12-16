@@ -37,13 +37,14 @@ enum {
 typedef void (*clip_activate_fn)(grace_clip_t *, void *);
 
 static inline void activate_grace_clip(grace_clip_t *clip, void *context, clip_activate_fn activate) {
-    // Runtime c0000 bindings for normal, alternate and Roundtable graces.
+    // Runtime c0000 bindings for discovery, normal, alternate and Roundtable graces.
     // Check the name too, since other characters can reuse these indices.
-    enum { FIRST_BINDING = 886 };
+    enum { FIRST_BINDING = 883 };
     static const struct {
         char name[12];
         int16_t standing_pose;
     } clips[] = {
+        [883 - FIRST_BINDING] = {"a000_068000", 0},
         [886 - FIRST_BINDING] = {"a000_068010", 0}, {"a000_068011", 888}, {"a000_068012", 0},
         [889 - FIRST_BINDING] = {"a000_068020", 0}, {"a000_068021", 891}, {"a000_068022", 0},
         [897 - FIRST_BINDING] = {"a000_068040", 0}, {"a000_068041", 899}, {"a000_068042", 0},
@@ -59,7 +60,7 @@ static inline void activate_grace_clip(grace_clip_t *clip, void *context, clip_a
     }
 
     if (!clips[index].standing_pose) {
-        // Finish entry/exit on the first tick, including native events.
+        // Finish discovery or entry/exit on the first tick, including native events.
         if (clip->mode == CLIP_SINGLE_PLAY) {
             clip->enforced_duration = 0.001f;
         }
