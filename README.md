@@ -17,7 +17,7 @@ Mods with configurable options read their `<mod_name>.ini` from the same directo
 
 Makes Merchant Kalé glorious: talk to Kalé to freely buy and sell almost every item in the game — weapons, armor, talismans, sorceries, incantations, ashes of war, and goods. This is a 1:1 C port of the [Glorious Merchant](https://github.com/ThomasJClark/elden-ring-glorious-merchant) mod.
 
-Items from *Shadow of the Erdtree* and the *Tarnished Pack* are sorted into the DLC shops, and are only offered when the corresponding DLC is installed (detected via Steam). The DLC menu is hidden when there are no DLC items to sell.
+Items from *Shadow of the Erdtree* and the *Tarnished Pack* are sorted into the DLC shops, and are only offered when the corresponding DLC is installed (detected via Steam). Kalé hides empty shop categories and omits the DLC menu when no DLC items are available.
 
 Options (`almighty_kale.ini`):
 

@@ -28,44 +28,12 @@ extern "C" {
  * arg.data is the byte buffer, arg.count its length. */
 int ak_get_int_value(er_ezstate_arg_t arg);
 
-/* Build a 6-byte int value expression into a caller-provided 6-byte buffer.
- * Returns the arg span referencing that buffer. */
-er_ezstate_arg_t ak_make_int_value_into(unsigned char *buf6, int value);
-
 extern er_ezstate_transition_t ak_main_menu_return_transition;
 extern er_ezstate_state_t ak_browse_inventory_state;
-extern er_ezstate_state_t ak_browse_inventory_successor_state;
-extern er_ezstate_state_t ak_browse_inventory_items_state;
-extern er_ezstate_state_t ak_browse_inventory_items_successor_state;
-extern er_ezstate_state_t ak_browse_dlc_inventory_state;
-extern er_ezstate_state_t ak_browse_dlc_inventory_successor_state;
-extern er_ezstate_state_t ak_browse_dlc_inventory_items_state;
-extern er_ezstate_state_t ak_browse_dlc_inventory_items_successor_state;
 extern er_ezstate_state_t ak_browse_cut_content_state;
-extern er_ezstate_state_t ak_browse_cut_content_successor_state;
-extern er_ezstate_state_t ak_gestures_state;
-extern er_ezstate_state_t ak_gestures_successor_state;
-extern er_ezstate_state_t ak_gestures_unlock_state;
-extern er_ezstate_state_t ak_dlc_gestures_state;
-extern er_ezstate_state_t ak_dlc_gestures_successor_state;
-extern er_ezstate_state_t ak_dlc_gestures_unlock_state;
-extern er_ezstate_state_t ak_cut_gestures_state;
-extern er_ezstate_state_t ak_cut_gestures_successor_state;
-extern er_ezstate_state_t ak_cut_gestures_unlock_state;
 
-extern er_ezstate_transition_t ak_browse_inventory_transition;
-extern er_ezstate_transition_t ak_browse_cut_content_transition;
-
-extern er_ezstate_arg_t ak_browse_inventory_index_value;
-extern er_ezstate_arg_t ak_browse_inventory_message_id_value;
-extern er_ezstate_arg_t ak_browse_cut_content_index_value;
-extern er_ezstate_arg_t ak_browse_cut_content_message_id_value;
-
-/* Public builders (pool-backed) for appending menu entries. */
-er_ezstate_arg_t *ak_new_add_talk_list_args_pub(int index, int message_id);
-er_ezstate_event_t ak_make_event_pub(er_ezstate_command_t cmd, er_ezstate_arg_t *args, size_t args_count);
-
-void ak_talkscript_utils_init(bool show_dlc);
+bool ak_patch_states(er_ezstate_state_group_t *group);
+bool ak_talkscript_utils_init(const ak_shop_t shops[AK_SHOP_COUNT]);
 void ak_talkscript_utils_uninit(void);
 
 #ifdef __cplusplus

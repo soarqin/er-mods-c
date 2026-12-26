@@ -62,8 +62,8 @@ void ak_set_shop_open(bool shop_open);
 bool ak_is_shop_open_check(void);
 void ak_free_shop_data(void);
 
-/* Accessors used by shop_hooks.c */
-ak_shop_t *ak_get_mod_shop_public(int shop_lineup_id);
+/* Only lineups present in the generated inventory belong to a mod shop. */
+ak_shop_t *ak_get_mod_shop(int shop_lineup_id);
 ak_shop_t *ak_mod_shops_array(void);
 int ak_max_level_for_reinforce_type(int reinforce_type_id, int def);
 bool ak_no_repository_contains(unsigned int item_id);

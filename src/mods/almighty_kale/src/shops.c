@@ -257,11 +257,11 @@ static bool ak_ll_contains(const long long *arr, size_t n, long long id) {
     return false;
 }
 
-static ak_shop_t *ak_get_mod_shop(int shop_lineup_id) {
+ak_shop_t *ak_get_mod_shop(int shop_lineup_id) {
     for (int i = 0; i < AK_SHOP_COUNT; i++) {
-        if (shop_lineup_id >= ak_mod_shops[i].id && shop_lineup_id < ak_mod_shops[i].id + AK_SHOP_CAPACITY) {
-            return &ak_mod_shops[i];
-        }
+        ak_shop_t *shop = &ak_mod_shops[i];
+        long long index = shop_lineup_id - shop->id;
+        if (index >= 0 && index < AK_SHOP_CAPACITY && (size_t)index < shop->count) return shop;
     }
     return NULL;
 }
@@ -759,11 +759,6 @@ void ak_setup_shops(void) {
             } ak_iterate_end();
         }
     }
-}
-
-/* Accessors used by shop_hooks.c */
-ak_shop_t *ak_get_mod_shop_public(int shop_lineup_id) {
-    return ak_get_mod_shop(shop_lineup_id);
 }
 
 ak_shop_t *ak_mod_shops_array(void) {

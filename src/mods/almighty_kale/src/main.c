@@ -29,9 +29,6 @@
     OutputDebugStringA(_ak_buf); \
 } while (0)
 
-/* Forward decls for shop count log */
-extern ak_shop_t *ak_mod_shops_array(void);
-
 const er_param_api_t *ak_param_api = NULL;
 
 static HMODULE g_module = NULL;
@@ -73,7 +70,8 @@ static void init(void) {
     if (er_param_mod != NULL) {
         er_param_api_get_t get_api = (er_param_api_get_t)GetProcAddress(er_param_mod, "er_param_api_get");
         if (get_api != NULL) {
-            ak_param_api = get_api();
+            const er_param_api_t *api = get_api();
+            if (api && api->api_version >= 2) ak_param_api = api;
         }
     }
     if (ak_param_api != NULL) {

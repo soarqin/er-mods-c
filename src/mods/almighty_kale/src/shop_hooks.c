@@ -41,21 +41,19 @@ static ak_get_max_repository_num_t ak_orig_get_max_repository_num = NULL;
 static ak_get_event_flag_t ak_orig_get_event_flag = NULL;
 
 static ak_find_shop_menu_result_t *ak_lookup_shop_menu_detour(ak_find_shop_menu_result_t *result, unsigned char shop_type, int begin_id, int end_id) {
-    ak_shop_t *shops = ak_mod_shops_array();
-    for (int i = 0; i < AK_SHOP_COUNT; i++) {
-        if (begin_id == (int)shops[i].id && shops[i].count) {
-            result->shop_type = shop_type;
-            result->id = begin_id;
-            result->row = &shops[i].lineups[0];
-            return result;
-        }
+    ak_shop_t *shop = ak_get_mod_shop(begin_id);
+    if (shop && shop->id == begin_id) {
+        result->shop_type = shop_type;
+        result->id = begin_id;
+        result->row = shop->lineups;
+        return result;
     }
     return ak_orig_lookup_shop_menu(result, shop_type, begin_id, end_id);
 }
 
 static void ak_lookup_shop_lineup_detour(ak_find_shop_menu_result_t *result, unsigned char shop_type, int id) {
-    ak_shop_t *shop = ak_get_mod_shop_public(id);
-    if (shop && id < (int)shop->id + (int)shop->count) {
+    ak_shop_t *shop = ak_get_mod_shop(id);
+    if (shop) {
         result->shop_type = shop_type;
         result->id = id;
         result->row = &shop->lineups[id - (int)shop->id];
@@ -65,7 +63,7 @@ static void ak_lookup_shop_lineup_detour(ak_find_shop_menu_result_t *result, uns
 }
 
 static void ak_open_regular_shop_detour(void *unk, long long begin_id, long long end_id) {
-    ak_shop_t *shop = ak_get_mod_shop_public((int)begin_id);
+    ak_shop_t *shop = ak_get_mod_shop((int)begin_id);
 
     if (ak_config.auto_upgrade_weapons && shop &&
         (shop->id == AK_SHOP_weapons || shop->id == AK_SHOP_dlc_weapons)) {
@@ -100,9 +98,9 @@ static void ak_open_regular_shop_detour(void *unk, long long begin_id, long long
 
     ak_orig_open_regular_shop(unk, begin_id, end_id);
 
-    if (shop) {
-        ak_set_shop_open(true);
-        uint32_t *sorts = ak_param_api->api_version >= 3 ? ak_param_api->get_menu_sorts() : NULL;
+    ak_set_shop_open(shop != NULL);
+    if (shop && ak_param_api->api_version >= 3 && ak_param_api->get_menu_sorts) {
+        uint32_t *sorts = ak_param_api->get_menu_sorts();
         if (sorts) sorts[ER_SORT_INDEX_ALL_ITEMS] = ER_MENU_SORT_ITEM_TYPE_ASCENDING;
     }
 }

@@ -61,20 +61,113 @@ static int test_scan_targets(void) {
     return 0;
 }
 
-static int test_inventory(bool dlc) {
-    ak_talkscript_utils_init(dlc);
-    const er_ezstate_state_t *menu = &ak_browse_inventory_state;
-    const er_ezstate_state_t *next = &ak_browse_inventory_successor_state;
-    CHECK(menu->entry_events_count == (dlc ? 13 : 12));
-    CHECK(next->transitions_count == (dlc ? 10 : 9));
-    if (dlc) {
-        CHECK(ak_get_int_value(menu->entry_events[9].args[0]) == 57);
-        CHECK(next->transitions[7]->target_state == &ak_browse_dlc_inventory_state);
+static int check_menu(const er_ezstate_state_t *menu, const int *ids, size_t count) {
+    CHECK(menu->entry_events_count == count + 4 && menu->transitions_count == 1);
+    const er_ezstate_state_t *next = menu->transitions[0]->target_state;
+    CHECK(next->transitions_count == count + 1);
+    for (size_t i = 0; i < count; ++i) {
+        const er_ezstate_event_t *entry = &menu->entry_events[2 + i];
+        CHECK(ak_get_int_value(entry->args[0]) == ids[i]);
+        const er_ezstate_transition_t *tr = next->transitions[i];
+        const unsigned char eval[] = {0x57, 0x84, 0x82, (unsigned char)ids[i], 0, 0, 0, 0x95, 0xa1};
+        CHECK(tr->target_state && tr->evaluator_count == sizeof(eval));
+        CHECK(!memcmp(tr->evaluator, eval, sizeof(eval)));
     }
-    CHECK(ak_get_int_value(menu->entry_events[9 + dlc].args[0]) == 58);
-    CHECK(ak_get_int_value(menu->entry_events[10 + dlc].args[0]) == 99);
-    CHECK(next->transitions[7 + dlc]->target_state == &ak_gestures_state);
+    CHECK(ak_get_int_value(menu->entry_events[2 + count].args[0]) == 99);
+    CHECK(menu->entry_events[3 + count].command.id == ER_TALK_CMD_show_shop_message.id);
+    return 0;
+}
+
+static const er_ezstate_state_t *choice_target(const er_ezstate_state_t *menu, size_t index) {
+    return menu->transitions[0]->target_state->transitions[index]->target_state;
+}
+
+static int test_inventory(bool dlc) {
+    ak_shop_t shops[AK_SHOP_COUNT] = {0};
+    for (int i = 0; i < (dlc ? AK_SHOP_COUNT : 12); ++i) {
+        shops[i].id = (i < 12 ? AK_SHOP_weapons : AK_SHOP_dlc_weapons) + (i % 12) * 10000;
+        shops[i].count = 1;
+    }
+    CHECK(ak_talkscript_utils_init(shops));
+    const er_ezstate_state_t *menu = &ak_browse_inventory_state;
+    const er_ezstate_state_t *next = menu->transitions[0]->target_state;
+    const int base_ids[] = {50, 51, 52, 53, 54, 55, 56, 58};
+    const int all_ids[] = {50, 51, 52, 53, 54, 55, 56, 57, 58};
+    const int item_ids[] = {60, 61, 62, 63};
+    const int cut_ids[] = {54, 59, 58};
+    CHECK(!check_menu(menu, dlc ? all_ids : base_ids, dlc ? ARRAYSIZE(all_ids) : ARRAYSIZE(base_ids)));
+    CHECK(!check_menu(choice_target(menu, 6), item_ids, ARRAYSIZE(item_ids)));
+    CHECK(!check_menu(&ak_browse_cut_content_state, cut_ids, ARRAYSIZE(cut_ids)));
+    const er_ezstate_state_t *gestures = choice_target(menu, 7 + dlc);
+    CHECK(gestures->id == 5300 && choice_target(gestures, 0)->entry_events_count == 92);
+    CHECK(choice_target(choice_target(&ak_browse_cut_content_state, 2), 0)->entry_events_count == 4);
+    if (dlc) {
+        const er_ezstate_state_t *sub = choice_target(menu, 7);
+        CHECK(sub->id == 5700 && !check_menu(sub, base_ids, ARRAYSIZE(base_ids)));
+        CHECK(!check_menu(choice_target(sub, 6), item_ids, ARRAYSIZE(item_ids)));
+        CHECK(choice_target(sub, 8) == menu);
+        CHECK(choice_target(choice_target(sub, 7), 0)->entry_events_count == 4);
+    }
     CHECK(next->transitions[8 + dlc] == &ak_main_menu_return_transition);
+    ak_talkscript_utils_uninit();
+    return 0;
+}
+
+static int test_partial_inventory(void) {
+    ak_shop_t shops[AK_SHOP_COUNT] = {0};
+    shops[1] = (ak_shop_t){.id = AK_SHOP_armor, .count = 1};
+    shops[20] = (ak_shop_t){.id = AK_SHOP_dlc_materials, .count = 1};
+    CHECK(ak_talkscript_utils_init(shops));
+    const int base[] = {54, 57, 58}, dlc[] = {56, 58}, items[] = {61};
+    CHECK(!check_menu(&ak_browse_inventory_state, base, ARRAYSIZE(base)));
+    const er_ezstate_state_t *sub = choice_target(&ak_browse_inventory_state, 1);
+    CHECK(!check_menu(sub, dlc, ARRAYSIZE(dlc)));
+    const er_ezstate_state_t *item_menu = choice_target(sub, 0);
+    CHECK(!check_menu(item_menu, items, ARRAYSIZE(items)));
+    const er_ezstate_state_t *shop = choice_target(item_menu, 0);
+    CHECK(ak_get_int_value(shop->entry_events[0].args[0]) == AK_SHOP_dlc_materials);
+    CHECK(shop->transitions[0]->target_state == item_menu);
+    ak_talkscript_utils_uninit();
+    return 0;
+}
+
+static er_ezstate_arg_t int_arg(unsigned char *buf, int value) {
+    buf[0] = 0x82;
+    memcpy(buf + 1, &value, sizeof(value));
+    buf[5] = 0xa1;
+    return (er_ezstate_arg_t){buf, 6};
+}
+
+static int test_patch_menu(bool replace) {
+    ak_shop_t shops[AK_SHOP_COUNT] = {0};
+    CHECK(ak_talkscript_utils_init(shops));
+    unsigned char buf[4][6], eval[] = {0x57, 0x84};
+    er_ezstate_arg_t condition = int_arg(buf[0], 1);
+    er_ezstate_arg_t purchase[] = {condition, {0}, int_arg(buf[1], AK_MSG_purchase)};
+    er_ezstate_arg_t sell[] = {{0}, int_arg(buf[2], AK_MSG_sell)};
+    er_ezstate_arg_t about[] = {{0}, int_arg(buf[3], AK_MSG_about_kale)};
+    er_ezstate_event_t events[] = {
+        {ER_TALK_CMD_add_talk_list_data_if, purchase, 3},
+        {ER_TALK_CMD_add_talk_list_data_alt, sell, 2},
+        {ER_TALK_CMD_add_talk_list_data, about, 2},
+        {ER_TALK_CMD_show_shop_message, NULL, 0},
+    };
+    er_ezstate_transition_t first = {.evaluator = eval, .evaluator_count = sizeof(eval)}, last = {0};
+    er_ezstate_transition_t *trs[] = {&first, &last};
+    er_ezstate_state_t state = {.entry_events = events + (replace ? 0 : 2), .entry_events_count = replace ? 4 : 2,
+                                .transitions = trs, .transitions_count = 2};
+    er_ezstate_state_group_t group = {.states = &state, .states_count = 1};
+    CHECK(ak_patch_states(&group) && ak_patch_states(&group));
+    CHECK(state.transitions_count == 4 && state.entry_events_count == 4);
+    CHECK(state.transitions[0] == &first && state.transitions[3] == &last);
+    CHECK(state.transitions[1]->target_state == &ak_browse_inventory_state);
+    CHECK(state.transitions[2]->target_state == &ak_browse_cut_content_state);
+    CHECK(state.entry_events[3].command.id == ER_TALK_CMD_show_shop_message.id);
+    CHECK(purchase[0].data == condition.data);
+    const er_ezstate_arg_t *inventory_args = replace ? purchase + 1 : state.entry_events[1].args;
+    const er_ezstate_arg_t *cut_args = replace ? sell : state.entry_events[2].args;
+    CHECK(ak_get_int_value(inventory_args[0]) == 48 && ak_get_int_value(inventory_args[1]) == AK_MSG_browse_inventory);
+    CHECK(ak_get_int_value(cut_args[0]) == 49 && ak_get_int_value(cut_args[1]) == AK_MSG_browse_cut_content);
     ak_talkscript_utils_uninit();
     return 0;
 }
@@ -134,5 +227,8 @@ int wmain(int argc, wchar_t **argv) {
     CHECK(test_itemlot_layout() == 0);
     CHECK(test_inventory(false) == 0);
     CHECK(test_inventory(true) == 0);
+    CHECK(test_partial_inventory() == 0);
+    CHECK(test_patch_menu(true) == 0);
+    CHECK(test_patch_menu(false) == 0);
     return test_game_images(argc, argv, test_image);
 }
