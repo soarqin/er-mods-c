@@ -1,4 +1,5 @@
 #include "process/scanner.h"
+#include "process/image.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -7,7 +8,41 @@
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "Line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
 
+static int test_image_sections(void) {
+    _Alignas(8) uint8_t base[1024] = {0};
+    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
+    dos->e_magic = IMAGE_DOS_SIGNATURE;
+    dos->e_lfanew = sizeof(*dos);
+    IMAGE_NT_HEADERS64 *pe = (IMAGE_NT_HEADERS64 *)(base + dos->e_lfanew);
+    pe->Signature = IMAGE_NT_SIGNATURE;
+    pe->FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
+    pe->FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER64);
+    pe->FileHeader.NumberOfSections = 2;
+    pe->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    pe->OptionalHeader.SizeOfImage = sizeof(base);
+    IMAGE_SECTION_HEADER *sections = IMAGE_FIRST_SECTION(pe);
+    memcpy(sections[0].Name, ".text", 6);
+    sections[0].VirtualAddress = 512;
+    sections[0].Misc.VirtualSize = 256;
+    sections[1] = sections[0];
+    sections[1].VirtualAddress = 768;
+
+    image_section_t text = get_image_section(base, sizeof(base), ".text");
+    CHECK(text.base == base + 512 && text.size == 256);
+    CHECK(!get_image_section(base, sizeof(base), ".data").base);
+    CHECK(!get_image_section(base, sizeof(base) - 1, ".text").base);
+    sections[0].Misc.VirtualSize = 513;
+    CHECK(!get_image_section(base, sizeof(base), ".text").base);
+    sections[0].Misc.VirtualSize = 256;
+    pe->FileHeader.NumberOfSections = 100;
+    CHECK(!get_image_section(base, sizeof(base), ".text").base);
+    dos->e_lfanew = -1;
+    CHECK(!get_image_section(base, sizeof(base), ".text").base);
+    return 0;
+}
+
 int main(void) {
+    CHECK(!test_image_sections());
     uint8_t bytes[] = {0x12, 0x34, 0xAB, 0xCD, 0x0F};
     CHECK(sig_scan(bytes, sizeof(bytes), "12 34") == bytes);
     CHECK(sig_scan(bytes, sizeof(bytes), "cd 0f") == bytes + 3);

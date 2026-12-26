@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <stddef.h>
+#include <process/image.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -54,7 +54,8 @@ typedef struct {
 } er_pointers_t;
 
 uint32_t er_pointers_init(uint32_t init);
-uint32_t er_pointers_scan(er_pointers_t *out, void *image_base, size_t image_size, uint32_t init);
+/* Replace the requested fields, including failed lookups, and return the resolved flags. */
+uint32_t er_pointers_scan(er_pointers_t *out, image_section_t text, image_section_t data, uint32_t init);
 
 extern er_pointers_t er_pointers;
 
