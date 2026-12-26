@@ -2,7 +2,7 @@
 
 A collection of quality-of-life mods for the PC (Steam) version of *ELDEN RING*, written in C.
 For `er_param` and its dependants: target game patch 1.12 or later, including *Shadow of the Erdtree*.
-For `nightreign_graces`: Steam game patch 1.17.2.
+`nightreign_graces` uses signature scanning. See the [tested Steam patches](#nightreign_graces).
 For the remaining mods: support all game patches.
 
 Each mod is built as a standalone DLL. Load the DLLs into the game with your preferred DLL loader/injector.
@@ -71,6 +71,16 @@ The `[alter_count]` section changes the drop quantity of specific items:
 
 ### nightreign_graces
 
+The DLL locates game functions and the local player offset by scanning for instruction patterns at startup. It skips version checks. If a required signature is missing or ambiguous, the mod stays inactive. If only the recovery functions are unavailable, automatic recovery is disabled.
+
+Signature checks passed on the 30 Steam patches below. Gameplay was tested on 1.17.2. Compatibility with later patches is unverified.
+
+- 1.02, 1.02.1–1.02.3, 1.03, 1.03.1–1.03.2, 1.04, 1.04.1
+- 1.05, 1.06, 1.07, 1.08, 1.08.1, 1.09, 1.09.1, 1.10, 1.10.1
+- 1.12, 1.12.3, 1.13, 1.13.2, 1.14, 1.15, 1.16, 1.16.1, 1.16.2, 1.17, 1.17.1, 1.17.2
+
+Load the DLL at game startup so it can bind the standing pose when the game loads the player animations.
+
 By default, you discover a Site of Grace when you come within 5 m. Set `auto_ignite=0` to require the usual touch prompt. One interaction discovers the grace instantly and skips the touching animation. Interact again to rest.
 
 You stay standing in the grace menu, including at Roundtable Hold. Resting still triggers the usual fade, recovery, and area reset. Talking to Melina switches you to the seated pose while she is present so her dialogue and level-up animations play normally.
@@ -137,6 +147,13 @@ cmake --build build --config Release
 ```
 
 Each mod is output as its own DLL under `build\bin\dll\`, e.g. `almighty_kale.dll`, `er_param.dll`. For a debug build, use `--config Debug`.
+
+With `-DBUILD_TESTING=ON`, the grace test also accepts paths to local game executables. It checks the four combinations of automatic discovery and recovery without starting the game. This PowerShell example assumes one folder per patch.
+
+```powershell
+$games = (Get-Item '.\versions\*\Game\eldenring.exe').FullName
+& .\build\tests\Release\test_nightreign_graces.exe @games
+```
 
 ## Credits
 

@@ -19,6 +19,8 @@ target_include_directories(test_steam_api PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_steam_api PRIVATE steam)
 add_test(NAME steam_api_unavailable COMMAND test_steam_api)
 
-add_executable(test_nightreign_graces test_nightreign_graces.c)
+add_executable(test_nightreign_graces test_nightreign_graces.c
+    ${CMAKE_SOURCE_DIR}/src/mods/nightreign_graces/game.c)
 target_include_directories(test_nightreign_graces PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_nightreign_graces PRIVATE process)
 add_test(NAME nightreign_graces COMMAND test_nightreign_graces)

@@ -1,17 +1,17 @@
 #define WIN32_LEAN_AND_MEAN
 #include <mods/nightreign_graces/config.h>
 #include <mods/nightreign_graces/rest.h>
+#include <mods/nightreign_graces/game.h>
 
 #include <stdio.h>
 #include <string.h>
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "Line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
 
-static int calls;
-
-static void capture(grace_clip_t *clip, void *context) {
-    ++calls;
-    *(grace_clip_t *)context = *clip;
+// Deliberately space out the bindings. Only the IDs are stable across sets.
+static int32_t lookup(const void *set, const uint32_t *id) {
+    const int32_t *bindings = set;
+    return *id >= 68000 && *id <= 68042 ? bindings[*id - 68000] : -1;
 }
 
 static int test_config(const wchar_t *path) {
@@ -52,7 +52,47 @@ static int test_config(const wchar_t *path) {
     return 0;
 }
 
-int main(void) {
+// Optional arguments are local Steam executables. Map as data without starting
+// the game, running its entry point or installing hooks.
+static int test_image(const wchar_t *path) {
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    CHECK(file != INVALID_HANDLE_VALUE);
+    HANDLE mapping = CreateFileMappingW(file, NULL, PAGE_READONLY | SEC_IMAGE_NO_EXECUTE, 0, 0, NULL);
+    CloseHandle(file);
+    CHECK(mapping);
+    uint8_t *base = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(mapping);
+    CHECK(base);
+    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
+    const IMAGE_NT_HEADERS64 *pe = (const IMAGE_NT_HEADERS64 *)(base + dos->e_lfanew);
+    size_t size = pe->OptionalHeader.SizeOfImage;
+    grace_game_t game;
+    for (int mode = 0; mode < 4; ++mode) {
+        bool ignite = (mode & 1) != 0;
+        bool recover = (mode & 2) != 0;
+        CHECK(resolve_grace_game(&game, base, size, ignite, recover));
+        CHECK(game.bind_animations && game.set_binding && game.find_animation);
+        CHECK(!!game.ignition_request == ignite);
+        CHECK(!!game.reset_character == recover && !!game.reset_magic_charges == recover);
+        CHECK(!!game.restore_flasks == recover);
+        CHECK(!!game.resolve == (ignite || recover));
+        if (game.resolve) {
+            CHECK(game.grace_update_return && game.game_mode && game.world_chr_man);
+            CHECK(game.player_position && game.asset_transform && game.asset_loaded);
+            CHECK(game.local_player_offset && game.local_player_offset % sizeof(void *) == 0);
+        }
+    }
+    CHECK(UnmapViewOfFile(base));
+    wprintf(L"PASS %ls\n", path);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    for (int i = 1; i < argc; ++i) {
+        wchar_t exe[MAX_PATH];
+        CHECK(MultiByteToWideChar(CP_ACP, 0, argv[i], -1, exe, ARRAYSIZE(exe)));
+        CHECK(test_image(exe) == 0);
+    }
     wchar_t temp[MAX_PATH], path[MAX_PATH];
     DWORD length = GetTempPathW(ARRAYSIZE(temp), temp);
     CHECK(length && length < ARRAYSIZE(temp));
@@ -61,45 +101,69 @@ int main(void) {
     CHECK(DeleteFileW(path));
     CHECK(result == 0);
 
+    grace_game_t game;
+    CHECK(!resolve_grace_game(&game, NULL, 0, true, true));
+    CHECK(!game.resolve && !game.bind_animations && !game.set_binding);
+
+    int32_t set[43];
+    memset(set, -1, sizeof(set));
+    set[0] = 883;
+    CHECK(!has_grace_animations(NULL, lookup));
+    CHECK(!has_grace_animations(set, lookup));
     _Alignas(2) char discovery[] = "a000_068000";
-    grace_clip_t touch = {.animation_name = (uintptr_t)discovery, .mode = CLIP_SINGLE_PLAY, .binding = 883};
-    grace_clip_t seen;
-    activate_grace_clip(&touch, &seen, capture);
-    CHECK(calls == 1 && seen.binding == 883 && seen.mode == CLIP_SINGLE_PLAY);
-    CHECK(seen.enforced_duration > 0.0f && seen.enforced_duration < 0.004f);
+    grace_clip_t touch = {.animation_name = (uintptr_t)discovery, .mode = CLIP_SINGLE_PLAY};
+    CHECK(grace_binding(&touch, 883, set, lookup) == 883);
+    CHECK(touch.enforced_duration > 0.0f && touch.enforced_duration < 0.004f);
 
     static const struct {
-        int16_t binding;
+        int16_t start, loop, end;
         char group;
-    } rests[] = {{887, '1'}, {890, '2'}, {898, '4'}};
+    } rests[] = {
+        {886, 887, 888, '1'}, {889, 890, 891, '2'}, {897, 898, 899, '4'},
+        {655, 661, 674, '1'}, {712, 719, 725, '2'}, {733, 734, 740, '4'},
+    };
     _Alignas(2) char name[] = "a000_068010";
-    for (size_t i = 0; i < sizeof(rests) / sizeof(rests[0]); ++i) {
+    for (size_t i = 0; i < ARRAYSIZE(rests); ++i) {
         name[9] = rests[i].group;
+        int start = (name[9] - '0') * 10;
+        set[start] = rests[i].start;
+        set[start + 1] = rests[i].loop;
+        set[start + 2] = rests[i].end;
+        CHECK(has_grace_animations(set, lookup));
         for (int phase = 0; phase < 3; ++phase) {
             name[10] = (char)('0' + phase);
             grace_clip_t clip = {
                 .animation_name = (uintptr_t)name | 1,
                 .mode = phase == 1 ? CLIP_LOOPING : CLIP_SINGLE_PLAY,
-                .binding = (int16_t)(rests[i].binding + phase - 1),
             };
-            int16_t binding = clip.binding;
-            calls = 0;
-            activate_grace_clip(&clip, &seen, capture);
-            CHECK(calls == 1 && clip.binding == binding);
-            CHECK(seen.animation_name == clip.animation_name);
+            int16_t binding = (int16_t)set[start + phase];
+            int16_t result = grace_binding(&clip, binding, set, lookup);
             if (phase == 1) {
-                CHECK(seen.binding == binding + 1);
-                CHECK(seen.mode == CLIP_USER_CONTROLLED && seen.time_fraction == 1.0f);
-                CHECK(seen.enforced_duration == 0.0f);
-                // Reusing the same instance must still resolve the standing pose.
-                activate_grace_clip(&clip, &seen, capture);
-                CHECK(calls == 2 && clip.binding == binding && seen.binding == binding + 1);
+                CHECK(result == rests[i].end);
+                CHECK(clip.mode == CLIP_USER_CONTROLLED && clip.time_fraction == 1.0f);
+                CHECK(clip.enforced_duration == 0.0f);
+                CHECK(grace_binding(&clip, binding, set, lookup) == result);
             } else {
-                CHECK(seen.binding == binding && seen.mode == CLIP_SINGLE_PLAY);
-                CHECK(seen.enforced_duration > 0.0f && seen.enforced_duration < 0.004f);
+                CHECK(result == binding && clip.mode == CLIP_SINGLE_PLAY);
+                CHECK(clip.enforced_duration > 0.0f && clip.enforced_duration < 0.004f);
             }
         }
     }
+
+    // Missing or invalid stand-up bindings leave the original loop intact.
+    name[9] = '1';
+    name[10] = '1';
+    grace_clip_t loop = {.animation_name = (uintptr_t)name, .mode = CLIP_LOOPING};
+    CHECK(grace_binding(&loop, 661, NULL, lookup) == 661);
+    const int32_t invalid[] = {-1, 661, INT16_MAX + 1};
+    for (size_t i = 0; i < ARRAYSIZE(invalid); ++i) {
+        set[12] = invalid[i];
+        CHECK(grace_binding(&loop, 661, set, lookup) == 661);
+        CHECK(loop.mode == CLIP_LOOPING && loop.time_fraction == 0.0f);
+    }
+    set[10] = 886;
+    set[11] = 887;
+    set[12] = 888;
 
     // Dialogue, level-up, other clips, and mismatched animation sets pass through.
     static const struct {
@@ -121,12 +185,9 @@ int main(void) {
             .animation_name = native[i].name[0] ? (uintptr_t)native[i].name : 0,
             .time_fraction = 0.5f,
             .mode = native[i].mode,
-            .binding = native[i].binding,
         };
         grace_clip_t before = clip;
-        calls = 0;
-        activate_grace_clip(&clip, &seen, capture);
-        CHECK(calls == 1 && memcmp(&seen, &before, sizeof(seen)) == 0);
+        CHECK(grace_binding(&clip, native[i].binding, set, lookup) == native[i].binding);
         CHECK(memcmp(&clip, &before, sizeof(clip)) == 0);
     }
     return 0;
