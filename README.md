@@ -1,7 +1,7 @@
 # er-mods-c
 
 A collection of quality-of-life mods for the PC (Steam) version of *ELDEN RING*, written in C.
-For `er_param` and its dependants: target game patch 1.12 or later, including *Shadow of the Erdtree*.
+`er_param`, `almighty_kale` and `itemlot_rate` target Steam patches starting at 1.02. They use signature scanning without checking the game version.
 `nightreign_graces` uses signature scanning. See the [tested Steam patches](#nightreign_graces).
 For the remaining mods: support all game patches.
 
@@ -11,13 +11,13 @@ Each mod is built as a standalone DLL. Load the DLLs into the game with your pre
 
 ## Mods
 
-Mods with configurable options read their `<mod_name>.ini` from the same directory as the DLL. `almighty_kale` and `itemlot_rate` require `er_param.dll` to be loaded as well.
+Mods with configurable options read their `<mod_name>.ini` from the same directory as the DLL. Load `er_param.dll` before `almighty_kale.dll` or `itemlot_rate.dll`.
 
 ### almighty_kale
 
 Makes Merchant Kalé glorious: talk to Kalé to freely buy and sell almost every item in the game — weapons, armor, talismans, sorceries, incantations, ashes of war, and goods. This is a 1:1 C port of the [Glorious Merchant](https://github.com/ThomasJClark/elden-ring-glorious-merchant) mod.
 
-Items from *Shadow of the Erdtree* and the *Tarnished Pack* are sorted into the DLC shops, and are only offered when the corresponding DLC is installed (detected via Steam).
+Items from *Shadow of the Erdtree* and the *Tarnished Pack* are sorted into the DLC shops, and are only offered when the corresponding DLC is installed (detected via Steam). The DLC menu is hidden when there are no DLC items to sell.
 
 Options (`almighty_kale.ini`):
 
@@ -32,6 +32,8 @@ Automatically picks up items and lost runes lying on the ground — no need to p
 ### er_param
 
 Core infrastructure DLL: reads the game's param files and exposes them to other mods (`almighty_kale`, `itemlot_rate`). It also includes a small tweak of its own.
+
+Offline checks passed on all [30 Steam patches listed below](#nightreign_graces), from 1.02 through 1.17.2. They cover the provider and shop signatures, menu sort layout and item lot accessors. These checks do not exercise gameplay. Later patches are unverified.
 
 Options (`er_param.ini`):
 
@@ -124,10 +126,10 @@ profileVersion = 'v1'
 game = 'elden-ring'
 
 [[natives]]
-path = 'almighty_kale.dll'
+path = 'er_param.dll'
 
 [[natives]]
-path = 'er_param.dll'
+path = 'almighty_kale.dll'
 ```
 
 Then launch the game through the ME3 launcher with that profile.
@@ -148,10 +150,11 @@ cmake --build build --config Release
 
 Each mod is output as its own DLL under `build\bin\dll\`, e.g. `almighty_kale.dll`, `er_param.dll`. For a debug build, use `--config Debug`.
 
-With `-DBUILD_TESTING=ON`, the grace test also accepts paths to local game executables. It checks the four combinations of automatic discovery and recovery without starting the game. This PowerShell example assumes one folder per patch.
+With `-DBUILD_TESTING=ON`, both tests below accept paths to local game executables without starting the game. The param test checks the provider and its two dependants. The grace test checks the four combinations of automatic discovery and recovery. This PowerShell example assumes one folder per patch.
 
 ```powershell
 $games = (Get-Item '.\versions\*\Game\eldenring.exe').FullName
+& .\build\tests\Release\test_er_param.exe @games
 & .\build\tests\Release\test_nightreign_graces.exe @games
 ```
 

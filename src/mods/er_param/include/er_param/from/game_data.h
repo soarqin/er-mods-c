@@ -5,8 +5,7 @@
  * license that can be found in the LICENSE file or at
  * https://opensource.org/licenses/MIT.
  *
- * C11 port of from/game_data.hpp. Offsets are verified to match the
- * merchant's reverse engineering byte-for-byte.
+ * C11 port of from/game_data.hpp.
  */
 
 #pragma once
@@ -28,10 +27,8 @@ typedef struct er_player_game_data_s {
     unsigned char max_reinforce_level;
 } er_player_game_data_t;
 
-typedef struct er_cs_menu_system_save_load_s {
-    unsigned char unk[0x1438];
-    uint32_t sorts[20];
-} er_cs_menu_system_save_load_t;
+/* The sort array moved within this object. Use get_menu_sorts(). */
+typedef struct er_cs_menu_system_save_load_s er_cs_menu_system_save_load_t;
 
 typedef struct er_game_data_man_s {
     unsigned char unk1[0x8];

@@ -385,9 +385,6 @@ static void ak_build_items_successor(er_ezstate_state_t *successor,
     successor->while_events_count = 0;
 }
 
-void ak_talkscript_utils_init(void);
-void ak_talkscript_utils_uninit(void);
-
 er_ezstate_arg_t *ak_new_add_talk_list_args_pub(int index, int message_id) {
     return ak_add_talk_list_args(index, message_id);
 }
@@ -405,7 +402,7 @@ static er_ezstate_state_t *ak_new_shop_state(int state_id, er_ezstate_state_t *p
     return s;
 }
 
-void ak_talkscript_utils_init(void) {
+void ak_talkscript_utils_init(bool show_dlc) {
     /* main_menu_return_transition: target filled in by talkscript hook. */
     ak_main_menu_return_transition.target_state = NULL;
     ak_main_menu_return_transition.pass_events = NULL;
@@ -470,7 +467,7 @@ void ak_talkscript_utils_init(void) {
         ak_shop_states[19], ak_shop_states[20], ak_shop_states[18], ak_shop_states[21],
         &ak_browse_dlc_inventory_state, 5703);
 
-    /* ---- Browse Inventory submenu (10 entries + leave + show_shop_message) ---- */
+    /* ---- Browse Inventory submenu. Keep the talk IDs stable without DLC. ---- */
     {
         er_ezstate_arg_t *show_arg = ak_new_args(1);
         show_arg[0].data = ak_new_int_value(0); show_arg[0].count = 6;
@@ -481,7 +478,6 @@ void ak_talkscript_utils_init(void) {
         er_ezstate_arg_t *a_armor = ak_add_talk_list_args(54, AK_MSG_armor);
         er_ezstate_arg_t *a_talismans = ak_add_talk_list_args(55, AK_MSG_talismans);
         er_ezstate_arg_t *a_items = ak_add_talk_list_args(56, AK_MSG_items);
-        er_ezstate_arg_t *a_dlc = ak_add_talk_list_args(57, AK_MSG_dlc);
         er_ezstate_arg_t *a_gestures = ak_add_talk_list_args(58, AK_MSG_gestures);
         er_ezstate_arg_t *a_leave = ak_add_talk_list_args(99, AK_MSG_leave);
         er_ezstate_event_t *events = ak_new_events(13);
@@ -494,10 +490,13 @@ void ak_talkscript_utils_init(void) {
         events[6]  = ak_make_event(ER_TALK_CMD_add_talk_list_data, a_armor, 3);
         events[7]  = ak_make_event(ER_TALK_CMD_add_talk_list_data, a_talismans, 3);
         events[8]  = ak_make_event(ER_TALK_CMD_add_talk_list_data, a_items, 3);
-        events[9]  = ak_make_event(ER_TALK_CMD_add_talk_list_data, a_dlc, 3);
-        events[10] = ak_make_event(ER_TALK_CMD_add_talk_list_data, a_gestures, 3);
-        events[11] = ak_make_event(ER_TALK_CMD_add_talk_list_data, a_leave, 3);
-        events[12] = ak_make_event(ER_TALK_CMD_show_shop_message, show_arg, 1);
+        size_t count = 9;
+        if (show_dlc) {
+            events[count++] = ak_make_event(ER_TALK_CMD_add_talk_list_data, ak_add_talk_list_args(57, AK_MSG_dlc), 3);
+        }
+        events[count++] = ak_make_event(ER_TALK_CMD_add_talk_list_data, a_gestures, 3);
+        events[count++] = ak_make_event(ER_TALK_CMD_add_talk_list_data, a_leave, 3);
+        events[count++] = ak_make_event(ER_TALK_CMD_show_shop_message, show_arg, 1);
         er_ezstate_transition_t *next_tr = ak_new_transition(&ak_browse_inventory_successor_state, ak_talk_menu_closed_evaluator, sizeof(ak_talk_menu_closed_evaluator));
         er_ezstate_transition_t **trs = ak_new_transition_ptrs(1);
         trs[0] = next_tr;
@@ -506,16 +505,16 @@ void ak_talkscript_utils_init(void) {
         ak_browse_inventory_state.transitions = trs;
         ak_browse_inventory_state.transitions_count = 1;
         ak_browse_inventory_state.entry_events = events;
-        ak_browse_inventory_state.entry_events_count = 13;
+        ak_browse_inventory_state.entry_events_count = count;
         ak_browse_inventory_state.exit_events = NULL;
         ak_browse_inventory_state.exit_events_count = 0;
         ak_browse_inventory_state.while_events = NULL;
         ak_browse_inventory_state.while_events_count = 0;
     }
 
-    /* browse_inventory_successor: 9 transitions + main_menu_return */
+    /* browse_inventory_successor */
     {
-        er_ezstate_transition_t *trs_arr[10];
+        er_ezstate_transition_t **trs_arr = ak_new_transition_ptrs(10);
         trs_arr[0] = ak_new_transition(ak_shop_states[0],  ak_weapons_evaluator, sizeof(ak_weapons_evaluator));
         trs_arr[1] = ak_new_transition(ak_shop_states[4],  ak_ammunition_evaluator, sizeof(ak_ammunition_evaluator));
         trs_arr[2] = ak_new_transition(ak_shop_states[2],  ak_spells_evaluator, sizeof(ak_spells_evaluator));
@@ -523,15 +522,16 @@ void ak_talkscript_utils_init(void) {
         trs_arr[4] = ak_new_transition(ak_shop_states[1],  ak_armor_evaluator, sizeof(ak_armor_evaluator));
         trs_arr[5] = ak_new_transition(ak_shop_states[3],  ak_talismans_evaluator, sizeof(ak_talismans_evaluator));
         trs_arr[6] = ak_new_transition(&ak_browse_inventory_items_state, ak_items_evaluator, sizeof(ak_items_evaluator));
-        trs_arr[7] = ak_new_transition(&ak_browse_dlc_inventory_state, ak_dlc_evaluator, sizeof(ak_dlc_evaluator));
-        trs_arr[8] = ak_new_transition(&ak_gestures_state, ak_gestures_evaluator, sizeof(ak_gestures_evaluator));
-        trs_arr[9] = &ak_main_menu_return_transition;
-        er_ezstate_transition_t **trs = ak_new_transition_ptrs(10);
-        for (int i = 0; i < 10; i++) trs[i] = trs_arr[i];
+        size_t count = 7;
+        if (show_dlc) {
+            trs_arr[count++] = ak_new_transition(&ak_browse_dlc_inventory_state, ak_dlc_evaluator, sizeof(ak_dlc_evaluator));
+        }
+        trs_arr[count++] = ak_new_transition(&ak_gestures_state, ak_gestures_evaluator, sizeof(ak_gestures_evaluator));
+        trs_arr[count++] = &ak_main_menu_return_transition;
         ak_browse_inventory_successor_state.id = 5001;
         ak_browse_inventory_successor_state._pad0 = 0;
-        ak_browse_inventory_successor_state.transitions = trs;
-        ak_browse_inventory_successor_state.transitions_count = 10;
+        ak_browse_inventory_successor_state.transitions = trs_arr;
+        ak_browse_inventory_successor_state.transitions_count = count;
         ak_browse_inventory_successor_state.entry_events = NULL;
         ak_browse_inventory_successor_state.entry_events_count = 0;
         ak_browse_inventory_successor_state.exit_events = NULL;

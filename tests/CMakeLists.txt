@@ -24,3 +24,10 @@ add_executable(test_nightreign_graces test_nightreign_graces.c
 target_include_directories(test_nightreign_graces PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_nightreign_graces PRIVATE process)
 add_test(NAME nightreign_graces COMMAND test_nightreign_graces)
+
+add_executable(test_er_param test_er_param.c
+    ${CMAKE_SOURCE_DIR}/src/mods/er_param/src/pointers.c
+    ${CMAKE_SOURCE_DIR}/src/mods/almighty_kale/src/talkscript_utils.c)
+target_include_directories(test_er_param PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_er_param PRIVATE er_param::headers process)
+add_test(NAME er_param COMMAND test_er_param)

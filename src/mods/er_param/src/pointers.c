@@ -10,6 +10,7 @@
 
 #include "process/image.h"
 #include "process/scanner.h"
+#include <string.h>
 
 er_pointers_t er_pointers;
 
@@ -42,9 +43,9 @@ static void *scan_function(void *image_base, size_t image_size, const char *patt
 
 #define er_init_indirect_pointer(flag, name, pattern, offset) do { \
     if (init & flag) { \
-        if (er_pointers.name == NULL) { \
-            er_pointers.name = scan_indirect_pointer(image_base, image_size, pattern, offset); \
-            if (er_pointers.name == NULL) break; \
+        if (out->name == NULL) { \
+            out->name = scan_indirect_pointer(image_base, image_size, pattern, offset); \
+            if (out->name == NULL) break; \
         } \
         res |= flag; \
     } \
@@ -52,9 +53,9 @@ static void *scan_function(void *image_base, size_t image_size, const char *patt
 
 #define er_init_call_target(flag, name, pattern, offset) do { \
     if (init & flag) { \
-        if (er_pointers.name == NULL) { \
-            er_pointers.name = scan_call_target(image_base, image_size, pattern, offset); \
-            if (er_pointers.name == NULL) break; \
+        if (out->name == NULL) { \
+            out->name = scan_call_target(image_base, image_size, pattern, offset); \
+            if (out->name == NULL) break; \
         } \
         res |= flag; \
     } \
@@ -62,19 +63,23 @@ static void *scan_function(void *image_base, size_t image_size, const char *patt
 
 #define er_init_function(flag, name, pattern, offset) do { \
     if (init & flag) { \
-        if (er_pointers.name == NULL) { \
-            er_pointers.name = scan_function(image_base, image_size, pattern, offset); \
-            if (er_pointers.name == NULL) break; \
+        if (out->name == NULL) { \
+            out->name = scan_function(image_base, image_size, pattern, offset); \
+            if (out->name == NULL) break; \
         } \
         res |= flag; \
     } \
 } while (0)
 
 uint32_t er_pointers_init(uint32_t init) {
-    uint32_t res = 0;
     size_t image_size;
     void *image_base = get_module_image_base(NULL, &image_size);
     if (image_base == NULL) return 0;
+    return er_pointers_scan(&er_pointers, image_base, image_size, init);
+}
+
+uint32_t er_pointers_scan(er_pointers_t *out, void *image_base, size_t image_size, uint32_t init) {
+    uint32_t res = 0;
     er_init_indirect_pointer(INIT_CS_REGULATION_MANAGER, cs_regulation_manager, "48 8B 0D ?? ?? ?? ?? 48 85 C9 74 0B 4C 8B C0 48 8B D7", 3);
     er_init_indirect_pointer(INIT_SOLO_PARAM_REPOSITORY, solo_param_repository, "48 8B 0D ?? ?? ?? ?? 48 85 C9 0F 84 ?? ?? ?? ?? 45 33 C0 BA 8D 00 00 00 E8", 3);
     er_init_indirect_pointer(INIT_MSG_REPOSITORY, msg_repository, "48 8B 3D ?? ?? ?? ?? 44 0F B6 30 48 85 FF 75", 3);
@@ -87,5 +92,19 @@ uint32_t er_pointers_init(uint32_t init) {
     er_init_function(INIT_SELL_VALUE, get_sell_value, "83 CB FF 41 8B C0 C1 E8 1C 48 8B F1 83 F8 0F", -29);
     er_init_function(INIT_MAX_REPOSITORY_NUM, get_max_repository_num, "48 8B 5C 24 70 B8 58 02 00 00 48 8B 7C 24 78", -521);
     er_init_function(INIT_OPEN_REGULAR_SHOP, open_regular_shop, "4C 8B 49 18 48 8B D9 48 8D 4C 24 20 E8 ?? ?? ?? ?? 48 8D 4C 24 20 0F 10 00 C7 43 10 05 00 00 00", -6);
+    if (init & INIT_MENU_SORTS) {
+        /* The menu writes the sort order with mov [rbp+rsi*4+disp32], edx.
+         * Only use displacements verified against the sort array constructor. */
+        const uint8_t *store = sig_scan(image_base, image_size,
+            "0F BA F7 1F C1 E2 1F 0B D7 89 94 B5 ?? ?? ?? ?? 48 8B 03 48 8B 88 B8 12 00 00");
+        uint32_t offset = 0;
+        if (store) memcpy(&offset, store + 12, sizeof(offset));
+        if (offset == 0x13e8 || offset == 0x1440) {
+            out->menu_sorts_offset = offset;
+            res |= INIT_MENU_SORTS;
+        } else {
+            out->menu_sorts_offset = 0;
+        }
+    }
     return res;
 }

@@ -51,6 +51,9 @@ typedef struct er_param_api_s {
     void *(*get_get_sell_value)(void);
     void *(*get_get_max_repository_num)(void);
     void *(*get_open_regular_shop)(void);
+
+    /* API v3. Returns NULL if the menu or its sort layout is unavailable. */
+    uint32_t *(*get_menu_sorts)(void);
 } er_param_api_t;
 
 typedef const er_param_api_t *(*er_param_api_get_t)(void);

@@ -60,6 +60,12 @@ static er_game_data_man_t *provider_get_game_data_man(void) {
     return (er_game_data_man_t *)*(uintptr_t *)er_pointers.game_data_man;
 }
 
+static uint32_t *provider_get_menu_sorts(void) {
+    const er_game_data_man_t *gdm = provider_get_game_data_man();
+    if (!gdm || !gdm->menu_system_save_load || !er_pointers.menu_sorts_offset) return NULL;
+    return (uint32_t *)((uint8_t *)gdm->menu_system_save_load + er_pointers.menu_sorts_offset);
+}
+
 static void *provider_get_lookup_shop_menu(void) { return er_pointers.lookup_shop_menu; }
 static void *provider_get_lookup_shop_lineup(void) { return er_pointers.lookup_shop_lineup; }
 static void *provider_get_msg_repository_lookup_entry(void) { return er_pointers.msg_repository_lookup_entry; }
@@ -110,7 +116,7 @@ static void provider_off_param_loaded(void (*cb)(void *userp), void *userp) {
 }
 
 static const er_param_api_t g_api = {
-    .api_version = 2,
+    .api_version = 3,
     .find_table = provider_find_table,
     .wstring_str = provider_wstring_str,
     .is_loaded = provider_is_loaded,
@@ -126,6 +132,7 @@ static const er_param_api_t g_api = {
     .get_get_sell_value = provider_get_get_sell_value,
     .get_get_max_repository_num = provider_get_get_max_repository_num,
     .get_open_regular_shop = provider_get_open_regular_shop,
+    .get_menu_sorts = provider_get_menu_sorts,
 };
 
 __declspec(dllexport)

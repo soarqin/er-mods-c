@@ -65,7 +65,7 @@ extern er_ezstate_arg_t ak_browse_cut_content_message_id_value;
 er_ezstate_arg_t *ak_new_add_talk_list_args_pub(int index, int message_id);
 er_ezstate_event_t ak_make_event_pub(er_ezstate_command_t cmd, er_ezstate_arg_t *args, size_t args_count);
 
-void ak_talkscript_utils_init(void);
+void ak_talkscript_utils_init(bool show_dlc);
 void ak_talkscript_utils_uninit(void);
 
 #ifdef __cplusplus

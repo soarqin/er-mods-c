@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -27,13 +28,14 @@ typedef enum {
     INIT_SELL_VALUE                  = 1u << 9,
     INIT_MAX_REPOSITORY_NUM          = 1u << 10,
     INIT_OPEN_REGULAR_SHOP           = 1u << 11,
+    INIT_MENU_SORTS                  = 1u << 12,
 } er_pointers_init_flag_t;
 
 #define INIT_ALL_GAME \
     (INIT_MSG_REPOSITORY | INIT_GAME_DATA_MAN | INIT_LOOKUP_SHOP_MENU | \
      INIT_LOOKUP_SHOP_LINEUP | INIT_MSG_REPOSITORY_LOOKUP_ENTRY | \
      INIT_EZSTATE_ENTER_STATE | INIT_EVENT_FLAG_GET | INIT_SELL_VALUE | \
-     INIT_MAX_REPOSITORY_NUM | INIT_OPEN_REGULAR_SHOP)
+     INIT_MAX_REPOSITORY_NUM | INIT_OPEN_REGULAR_SHOP | INIT_MENU_SORTS)
 
 typedef struct {
     void *cs_regulation_manager;
@@ -48,9 +50,11 @@ typedef struct {
     void *get_sell_value;
     void *get_max_repository_num;
     void *open_regular_shop;
+    uint32_t menu_sorts_offset;
 } er_pointers_t;
 
 uint32_t er_pointers_init(uint32_t init);
+uint32_t er_pointers_scan(er_pointers_t *out, void *image_base, size_t image_size, uint32_t init);
 
 extern er_pointers_t er_pointers;
 

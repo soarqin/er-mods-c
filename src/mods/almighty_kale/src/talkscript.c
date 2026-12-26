@@ -129,7 +129,15 @@ static void ak_ezstate_enter_state_detour(er_ezstate_state_t *state, er_ezstate_
 }
 
 void ak_setup_talkscript(void) {
-    ak_talkscript_utils_init();
+    const ak_shop_t *shops = ak_mod_shops_array();
+    bool show_dlc = false;
+    for (int i = 0; i < AK_SHOP_COUNT; ++i) {
+        if (shops[i].id >= AK_SHOP_dlc_weapons && shops[i].count) {
+            show_dlc = true;
+            break;
+        }
+    }
+    ak_talkscript_utils_init(show_dlc);
     void *p = ak_param_api->get_ezstate_enter_state();
     if (p) do_hook(p, (void *)ak_ezstate_enter_state_detour, (void **)&ak_orig_ezstate_enter_state);
 }

@@ -43,7 +43,7 @@ static ak_get_event_flag_t ak_orig_get_event_flag = NULL;
 static ak_find_shop_menu_result_t *ak_lookup_shop_menu_detour(ak_find_shop_menu_result_t *result, unsigned char shop_type, int begin_id, int end_id) {
     ak_shop_t *shops = ak_mod_shops_array();
     for (int i = 0; i < AK_SHOP_COUNT; i++) {
-        if (begin_id == (int)shops[i].id) {
+        if (begin_id == (int)shops[i].id && shops[i].count) {
             result->shop_type = shop_type;
             result->id = begin_id;
             result->row = &shops[i].lineups[0];
@@ -102,10 +102,8 @@ static void ak_open_regular_shop_detour(void *unk, long long begin_id, long long
 
     if (shop) {
         ak_set_shop_open(true);
-        er_game_data_man_t *gdm = ak_param_api->get_game_data_man();
-        if (gdm && gdm->menu_system_save_load) {
-            gdm->menu_system_save_load->sorts[ER_SORT_INDEX_ALL_ITEMS] = ER_MENU_SORT_ITEM_TYPE_ASCENDING;
-        }
+        uint32_t *sorts = ak_param_api->api_version >= 3 ? ak_param_api->get_menu_sorts() : NULL;
+        if (sorts) sorts[ER_SORT_INDEX_ALL_ITEMS] = ER_MENU_SORT_ITEM_TYPE_ASCENDING;
     }
 }
 
