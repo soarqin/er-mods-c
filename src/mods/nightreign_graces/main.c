@@ -15,12 +15,12 @@
 
 #include "config.h"
 #include "game.h"
+#include "recovery.h"
 
-#include <float.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
+#include <stdlib.h>
 
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -44,143 +44,68 @@ enum {
     GAME_MODE_LOADING = 6,
 };
 
-typedef struct {
-    uint32_t entity;
-    float position[3];
-} recovered_grace_t;
-
 static grace_game_t game;
 
 /* Proximity discovery & optional auto-recovery */
 static asset_handle_t *(*original_resolve)(uint8_t *, asset_handle_t *,
                                            const uint32_t *, uint64_t *);
 static grace_config_t config;
-static const uint8_t *previous_player;
-static recovered_grace_t recovered[16];
-static size_t recovered_count;
+static grace_recovery_t recovery;
 
 static void (*original_bind_animations)(void *, const void *);
 static void (*original_set_binding)(grace_clip_t *, int16_t);
 static NG_THREAD_LOCAL const void *animation_set;
 
-static const uint8_t *local_player(void) {
-    const uint8_t *manager = *game.world_chr_man;
-    return manager ? *(uint8_t *const *)(manager + game.local_player_offset) : NULL;
-}
-
-static float distance_squared(const float *a, const float *b) {
-    float x = a[0] - b[0];
-    float y = a[1] - b[1];
-    float z = a[2] - b[2];
-    return x * x + y * y + z * z;
-}
-
-static void recover_in_range(uint32_t entity, const float *position,
-                             const float *player_pos, float distance,
-                             const uint8_t *player) {
-    bool already_recovered = false;
-    for (size_t i = 0; i < recovered_count;) {
-        recovered_grace_t *entry = &recovered[i];
-        bool same = entry->entity == entity;
-        float entry_distance = same ? distance : distance_squared(entry->position, player_pos);
-        if (entry_distance >= config.recover_reset_distance_sq) {
-            *entry = recovered[--recovered_count];
-            continue;
-        }
-        if (same) {
-            memcpy(entry->position, position, sizeof(entry->position));
-            already_recovered = true;
-        }
-        ++i;
-    }
-    if (!already_recovered && distance <= config.recover_distance_sq &&
-        recovered_count < ARRAYSIZE(recovered)) {
-        game.reset_character();
-        game.reset_magic_charges();
-        game.restore_flasks(&entity);
-        recovered_grace_t *entry = &recovered[recovered_count++];
-        entry->entity = entity;
-        memcpy(entry->position, position, sizeof(entry->position));
-        previous_player = player;
-    }
-}
-
-static NG_NOINLINE void check_grace_distance(const uint8_t *player, const asset_handle_t *result,
-                                             uint32_t entity, bool lit) {
-    _Alignas(16) float player_pos[4];
-    transform_t transform;
-    game.player_position(player, player_pos);
-    game.asset_transform(result, &transform);
-    const float *position = transform.axes[3];
-    float distance = distance_squared(position, player_pos);
-    if (!(distance >= 0.0f && distance <= FLT_MAX)) {
-        return;
-    }
-
-    if (!lit) {
-        if (distance <= config.ignite_distance_sq) {
-            // The normal discovery callback writes this request for the next grace update.
-            *game.ignition_request = entity;
-        }
-        return;
-    }
-    if (recovered_count > 0 || distance <= config.recover_distance_sq) {
-        recover_in_range(entity, position, player_pos, distance, player);
-    }
-}
-
-static void on_grace_resolved(const uint8_t *grace, const asset_handle_t *result) {
-    if (recovered_count > 0) {
-        const uint8_t *player = local_player();
-        if (player != previous_player) {
-            recovered_count = 0;
-            previous_player = player;
-        }
-    }
-
-    if (!result || grace[GRACE_DISABLED]) {
-        return;
-    }
+static NG_NOINLINE void on_grace_resolved(const uint8_t *grace, const asset_handle_t *result) {
     bool lit = *(const int32_t *)(grace + GRACE_LEVEL) > 0;
-    if (lit ? !config.auto_recover : (!game.ignition_request || *game.ignition_request)) {
-        return;
-    }
+    bool eligible = result && !grace[GRACE_DISABLED] &&
+        (lit ? game.reset_character != NULL : game.ignition_request && !*game.ignition_request);
+    if (!eligible && !recovery.count) return;
 
-    uint32_t entity = *(const uint32_t *)(grace + GRACE_ENTITY_ID);
-    if (!entity || entity == UINT32_MAX || !game.asset_loaded(result)) {
-        return;
+    const uint8_t *manager = *game.world_chr_man;
+    const uint8_t *player = manager ? *(uint8_t *const *)(manager + game.local_player_offset) : NULL;
+    if (player != recovery.player) {
+        recovery.count = 0;
+        recovery.player = player;
     }
-
-    const uint8_t *player = local_player();
     const uint8_t *mode = *game.game_mode;
-    if (!player || !mode || *(const uint32_t *)(mode + GAME_MODE_STATE) == GAME_MODE_LOADING) {
-        return;
-    }
+    if (!player || !mode || *(const uint32_t *)(mode + GAME_MODE_STATE) == GAME_MODE_LOADING) return;
 
     const uint8_t *modules = *(uint8_t *const *)(player + CHR_MODULES);
     const uint8_t *data = modules ? *(uint8_t *const *)(modules + CHR_DATA_MODULE) : NULL;
-    if (!data || *(const int32_t *)(data + CHR_HP) <= 0) {
-        return;
+    if (!data || *(const int32_t *)(data + CHR_HP) <= 0) return;
+
+    uint32_t entity = *(const uint32_t *)(grace + GRACE_ENTITY_ID);
+    bool loaded = eligible && entity && entity != UINT32_MAX && game.asset_loaded(result);
+    if (!loaded && !recovery.count) return;
+
+    _Alignas(16) float player_pos[4];
+    game.player_position(player, player_pos);
+    transform_t transform;
+    const float *position = NULL;
+    if (loaded) {
+        game.asset_transform(result, &transform);
+        position = transform.axes[3];
+        if (!lit && distance_squared(position, player_pos) <= config.ignite_distance_sq) {
+            *game.ignition_request = entity;
+        }
     }
-
-    check_grace_distance(player, result, entity, lit);
-}
-
-static NG_NOINLINE asset_handle_t *resolve_grace_update(
-    uint8_t *grace, asset_handle_t *handle,
-    const uint32_t *entity_id, uint64_t *asset_id) {
-    asset_handle_t *result = original_resolve(grace, handle, entity_id, asset_id);
-    on_grace_resolved(grace, result);
-    return result;
+    if (game.reset_character && enter_recovery_range(&recovery, &config, player_pos, entity, lit ? position : NULL)) {
+        game.reset_character();
+        game.reset_magic_charges();
+        game.restore_flasks(&entity);
+    }
 }
 
 static asset_handle_t *resolve_detour(
     uint8_t *grace, asset_handle_t *handle,
     const uint32_t *entity_id, uint64_t *asset_id) {
-    if (NG_RETURN_ADDRESS() == game.grace_update_return) {
-        return resolve_grace_update(grace, handle, entity_id, asset_id);
+    if (NG_RETURN_ADDRESS() != game.grace_update_return) {
+        return original_resolve(grace, handle, entity_id, asset_id);
     }
-    return original_resolve(grace, handle, entity_id, asset_id);
+    asset_handle_t *result = original_resolve(grace, handle, entity_id, asset_id);
+    on_grace_resolved(grace, result);
+    return result;
 }
 
 // Binding runs on loader threads. Keep the current set local to this call,
@@ -210,13 +135,14 @@ static bool init(HMODULE module) {
     config = load_config(module);
     size_t size = 0;
     uint8_t *base = get_module_image_base(NULL, &size);
-    if (!resolve_grace_game(&game, base, size, config.auto_ignite, config.auto_recover)) {
+    image_section_t text = get_image_section(base, size, ".text");
+    image_section_t data = get_image_section(base, size, ".data");
+    if (!resolve_grace_game(&game, text, data, config.auto_ignite, config.auto_recover)) {
         OutputDebugStringA("[nightreign_graces] Could not resolve the required game signatures.\n");
         return false;
     }
     if (config.auto_recover && !game.reset_character) {
         OutputDebugStringA("[nightreign_graces] Proximity recovery is unavailable.\n");
-        config.auto_recover = false;
     }
     if (MH_Initialize() != MH_OK) {
         return false;
@@ -238,6 +164,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         initialized = init(module);
     } else if (reason == DLL_PROCESS_DETACH && initialized && !reserved) {
         MH_Uninitialize();
+        free(recovery.entries);
     }
     return TRUE;
 }

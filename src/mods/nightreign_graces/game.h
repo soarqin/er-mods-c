@@ -9,6 +9,7 @@
 #pragma once
 
 #include "rest.h"
+#include <process/image.h>
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -38,4 +39,5 @@ typedef struct {
     void (*restore_flasks)(const uint32_t *);
 } grace_game_t;
 
-bool resolve_grace_game(grace_game_t *game, uint8_t *base, size_t size, bool auto_ignite, bool auto_recover);
+bool resolve_grace_game(grace_game_t *game, image_section_t text, image_section_t data,
+                        bool auto_ignite, bool auto_recover);

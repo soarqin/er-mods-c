@@ -73,7 +73,7 @@ The `[alter_count]` section changes the drop quantity of specific items:
 
 ### nightreign_graces
 
-The DLL locates game functions and the local player offset by scanning for instruction patterns at startup. It skips version checks. If a required signature is missing or ambiguous, the mod stays inactive. If only the recovery functions are unavailable, automatic recovery is disabled.
+The DLL locates game functions and the local player offset by scanning for instruction patterns at startup. It skips version checks. If a required signature is missing or ambiguous, the mod stays inactive. If only the recovery functions are unavailable, automatic recovery is disabled. With manual discovery, standing rest still works when proximity detection is unavailable.
 
 Signature checks passed on the 30 Steam patches below. Gameplay was tested on 1.17.2. Compatibility with later patches is unverified.
 

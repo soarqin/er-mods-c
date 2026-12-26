@@ -1,9 +1,9 @@
 #define WIN32_LEAN_AND_MEAN
-#include <mods/nightreign_graces/config.h>
-#include <mods/nightreign_graces/rest.h>
+#include "game_image.h"
+#include <mods/nightreign_graces/recovery.h>
 #include <mods/nightreign_graces/game.h>
 
-#include <stdio.h>
+#include <math.h>
 #include <string.h>
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "Line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
@@ -52,25 +52,46 @@ static int test_config(const wchar_t *path) {
     return 0;
 }
 
-// Optional arguments are local Steam executables. Map as data without starting
-// the game, running its entry point or installing hooks.
-static int test_image(const wchar_t *path) {
-    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    CHECK(file != INVALID_HANDLE_VALUE);
-    HANDLE mapping = CreateFileMappingW(file, NULL, PAGE_READONLY | SEC_IMAGE_NO_EXECUTE, 0, 0, NULL);
-    CloseHandle(file);
-    CHECK(mapping);
-    uint8_t *base = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-    CloseHandle(mapping);
-    CHECK(base);
-    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
-    const IMAGE_NT_HEADERS64 *pe = (const IMAGE_NT_HEADERS64 *)(base + dos->e_lfanew);
-    size_t size = pe->OptionalHeader.SizeOfImage;
+static int test_recovery(void) {
+    grace_recovery_t history = {0};
+    grace_config_t config = read_grace_config(NULL);
+    const float origin[] = {0, 0, 0}, boundary[] = {0, 3, 4};
+    const float inside[] = {0, 6, 0}, reset[] = {0, 7, 0}, invalid[] = {NAN, 0, 0};
+    CHECK(!enter_recovery_range(&history, &config, inside, 1, origin));
+    CHECK(!enter_recovery_range(&history, &config, invalid, 1, origin));
+    CHECK(enter_recovery_range(&history, &config, boundary, 1, origin));
+    CHECK(!enter_recovery_range(&history, &config, inside, 1, origin));
+    CHECK(!enter_recovery_range(&history, &config, origin, 1, origin));
+    CHECK(enter_recovery_range(&history, &config, origin, 2, boundary));
+    // No lit grace is loaded at the reset boundary. Only the first one rearms.
+    CHECK(!enter_recovery_range(&history, &config, reset, 0, NULL));
+    CHECK(history.count == 1 && history.entries[0].entity == 2);
+    CHECK(!enter_recovery_range(&history, &config, origin, 2, boundary));
+    CHECK(enter_recovery_range(&history, &config, origin, 1, origin));
+
+    config.recover_distance_sq = 1000.f * 1000.f;
+    config.recover_reset_distance_sq = 1002.f * 1002.f;
+    for (uint32_t id = 3; id <= 32; ++id) {
+        float pos[] = {id * 30.f, 0, 0};
+        CHECK(enter_recovery_range(&history, &config, origin, id, pos));
+        CHECK(!enter_recovery_range(&history, &config, origin, id, pos));
+    }
+    CHECK(history.count == 32);
+    const float distant[] = {0, 0, 1200};
+    CHECK(!enter_recovery_range(&history, &config, distant, 0, NULL));
+    CHECK(history.count == 0);
+    free(history.entries);
+    return 0;
+}
+
+static int test_image(uint8_t *base, size_t size) {
     grace_game_t game;
+    image_section_t text = get_image_section(base, size, ".text");
+    image_section_t data = get_image_section(base, size, ".data");
     for (int mode = 0; mode < 4; ++mode) {
         bool ignite = (mode & 1) != 0;
         bool recover = (mode & 2) != 0;
-        CHECK(resolve_grace_game(&game, base, size, ignite, recover));
+        CHECK(resolve_grace_game(&game, text, data, ignite, recover));
         CHECK(game.bind_animations && game.set_binding && game.find_animation);
         CHECK(!!game.ignition_request == ignite);
         CHECK(!!game.reset_character == recover && !!game.reset_magic_charges == recover);
@@ -82,17 +103,18 @@ static int test_image(const wchar_t *path) {
             CHECK(game.local_player_offset && game.local_player_offset % sizeof(void *) == 0);
         }
     }
-    CHECK(UnmapViewOfFile(base));
-    wprintf(L"PASS %ls\n", path);
+    // With missing globals only manual discovery may keep the animation hooks.
+    image_section_t missing = {0};
+    CHECK(resolve_grace_game(&game, text, missing, false, true));
+    CHECK(game.bind_animations && game.set_binding && game.find_animation);
+    CHECK(!game.resolve && !game.reset_character && !game.reset_magic_charges && !game.restore_flasks);
+    CHECK(!resolve_grace_game(&game, text, missing, true, true));
+    CHECK(!game.resolve && !game.ignition_request && !game.bind_animations && !game.set_binding);
     return 0;
 }
 
-int main(int argc, char **argv) {
-    for (int i = 1; i < argc; ++i) {
-        wchar_t exe[MAX_PATH];
-        CHECK(MultiByteToWideChar(CP_ACP, 0, argv[i], -1, exe, ARRAYSIZE(exe)));
-        CHECK(test_image(exe) == 0);
-    }
+int wmain(int argc, wchar_t **argv) {
+    CHECK(!test_recovery());
     wchar_t temp[MAX_PATH], path[MAX_PATH];
     DWORD length = GetTempPathW(ARRAYSIZE(temp), temp);
     CHECK(length && length < ARRAYSIZE(temp));
@@ -102,7 +124,7 @@ int main(int argc, char **argv) {
     CHECK(result == 0);
 
     grace_game_t game;
-    CHECK(!resolve_grace_game(&game, NULL, 0, true, true));
+    CHECK(!resolve_grace_game(&game, (image_section_t){0}, (image_section_t){0}, true, true));
     CHECK(!game.resolve && !game.bind_animations && !game.set_binding);
 
     int32_t set[43];
@@ -158,6 +180,7 @@ int main(int argc, char **argv) {
     const int32_t invalid[] = {-1, 661, INT16_MAX + 1};
     for (size_t i = 0; i < ARRAYSIZE(invalid); ++i) {
         set[12] = invalid[i];
+        CHECK(!has_grace_animations(set, lookup));
         CHECK(grace_binding(&loop, 661, set, lookup) == 661);
         CHECK(loop.mode == CLIP_LOOPING && loop.time_fraction == 0.0f);
     }
@@ -178,6 +201,8 @@ int main(int argc, char **argv) {
         {"a000_068011", 890, CLIP_LOOPING}, {"a000_068011", -1, CLIP_LOOPING},
         {"a000_068011", 887, CLIP_SINGLE_PLAY}, {"a000_068010", 886, CLIP_LOOPING},
         {"a000_068011", 887, CLIP_USER_CONTROLLED}, {"a000_068011", 4196, CLIP_LOOPING},
+        {"a000_0680", 883, CLIP_SINGLE_PLAY}, {"a000_06801", 886, CLIP_SINGLE_PLAY},
+        {"a000_068031", 887, CLIP_LOOPING}, {"a000_0680/1", 887, CLIP_LOOPING},
         {"", 893, CLIP_LOOPING}, {"", 887, CLIP_LOOPING},
     };
     for (size_t i = 0; i < sizeof(native) / sizeof(native[0]); ++i) {
@@ -190,5 +215,5 @@ int main(int argc, char **argv) {
         CHECK(grace_binding(&clip, native[i].binding, set, lookup) == native[i].binding);
         CHECK(memcmp(&clip, &before, sizeof(clip)) == 0);
     }
-    return 0;
+    return test_game_images(argc, argv, test_image);
 }
