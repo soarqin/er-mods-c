@@ -21,13 +21,24 @@ static er_bytes test_atlas;
 static DXGI_FORMAT convert_format(uint32_t code) {
     return (DXGI_FORMAT)code;
 }
-void draw_clients(er_layer layer, er_frame *f, float w, float h) {
+void draw_clients(er_layer layer, float w, float h) {
     if (test_atlas.size) {
         er_texture *atlas = dds(test_atlas);
         REQUIRE(atlas);
         retire(atlas);
         test_atlas.size = 0;
     }
+    uint8_t bad_dds[140] = {'D', 'D', 'S', ' '};
+    bad_dds[4] = 124;
+    bad_dds[12] = 4;
+    bad_dds[16] = 4;
+    bad_dds[76] = 32;
+    memcpy(bad_dds + 84, "DXT1", 4);
+    REQUIRE(!dds((er_bytes){bad_dds, sizeof bad_dds})); // missing DDPF_FOURCC
+    bad_dds[80] = 4;
+    memcpy(bad_dds + 84, "DX10", 4);
+    REQUIRE(!dds((er_bytes){bad_dds, sizeof bad_dds})); // truncated DX10 header
+    quad(NULL, NULL);
     REQUIRE(begin_panel((er_box){0, 0, 64, 64, 32}));
     uint32_t pixels[4] = {0xff00ff00, 0xff00ff00, 0xff00ff00, 0xff00ff00};
     er_texture *t = rgba(pixels, 2, 2);

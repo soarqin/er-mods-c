@@ -4,11 +4,17 @@
 #define COBJMACROS
 #include <windows.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include "scan.h"
 extern GameBindings game;
 extern Addresses scene;
 extern uintptr_t base;
+static inline uint32_t read_u32(const void *p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
 static inline bool copy_at(uintptr_t a, void *p, size_t n) {
     SIZE_T got = 0;
     return a && ReadProcessMemory(GetCurrentProcess(), (void *)a, p, n, &got) && got == n;
@@ -26,7 +32,8 @@ er_file *request(const wchar_t *, bool, const wchar_t *const *, size_t);
 int poll(er_file *, size_t, er_bytes *);
 void release_file(er_file *);
 void pump_files(void);
-void draw_clients(er_layer, er_frame *, float, float);
+void draw_clients(er_layer, float, float);
+bool uses_layer(er_layer);
 bool install_hooks(void);
 uint64_t generation(void);
 er_texture *dds(er_bytes);
@@ -43,10 +50,6 @@ extern unsigned stop_key;
 extern LONG stop_requested;
 void configure(HMODULE);
 void report(const char *);
-const wchar_t *game_language(void);
-bool dlc_installed(void);
-uint64_t game_version(void);
-const wchar_t *module_folder(void);
 void stop_hooks(void);
 void stop_renderer(void);
 void label(const wchar_t *, float, float, float, uint32_t);

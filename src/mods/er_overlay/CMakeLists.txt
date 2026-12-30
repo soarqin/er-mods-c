@@ -19,7 +19,7 @@ endforeach()
 add_project(extdll_er_overlay SHARED src/config.c src/provider.c src/scan.c src/files.c src/state.c src/scene.c src/render.c ${shaders}
     LANGUAGES C FOLDER extdlls OUTPUT_SUBDIR dll NO_PREFIX OUTPUT_NAME er_overlay)
 target_include_directories(extdll_er_overlay PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(extdll_er_overlay PRIVATE er_overlay::headers process minhook d3d12 gdi32 inih version)
+target_link_libraries(extdll_er_overlay PRIVATE er_overlay::headers process minhook d3d12 gdi32)
 add_custom_command(TARGET extdll_er_overlay POST_BUILD
     COMMAND ${CMAKE_COMMAND} "-Dsource=${CMAKE_CURRENT_SOURCE_DIR}/er_overlay.ini"
         "-Ddestination=$<TARGET_FILE_DIR:extdll_er_overlay>/er_overlay.ini"

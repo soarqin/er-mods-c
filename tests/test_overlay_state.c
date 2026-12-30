@@ -71,6 +71,15 @@ int main(void) {
     link_ptr(node + 48, bits);
     bits[0] = 0x40;
     CHECK(flag(5001) && !flag(5000) && !flag(1));
+    uint8_t flags2[80] = {0}, head2[64] = {0};
+    put(flags2 + 28, 1000);
+    link_ptr(flags2 + 56, head2);
+    link_ptr(head2 + 8, head2);
+    head2[25] = 1;
+    link_ptr(globals + 24, flags2);
+    CHECK(!flag(5001));
+    link_ptr(globals + 24, flags);
+    CHECK(flag(5001));
     uint8_t repo[7000] = {0}, entry[144] = {0}, cap[144] = {0}, storage[256] = {0};
     link_ptr(globals + 32, repo);
     link_ptr(repo + 0x88 + 88 * 72, entry);

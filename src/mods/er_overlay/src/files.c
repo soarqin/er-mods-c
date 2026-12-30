@@ -68,6 +68,11 @@ er_file *request(const wchar_t *path, bool decompress, const wchar_t *const *nam
     f->decompress = decompress;
     f->queued = true;
     AcquireSRWLockExclusive(&inbox_lock);
+    if (InterlockedCompareExchange(&active, 0, 0) >= 128) {
+        ReleaseSRWLockExclusive(&inbox_lock);
+        destroy(f);
+        return NULL;
+    }
     f->next = inbox;
     inbox = f;
     InterlockedIncrement(&active);
@@ -81,21 +86,17 @@ static bool duplicate(er_bytes *b, const void *data, size_t n) {
     *b = (er_bytes){p, n};
     return true;
 }
-static uint32_t word(const uint8_t *p) {
-    uint32_t v;
-    memcpy(&v, p, 4);
-    return v;
-}
 static bool extract(er_file *f, const uint8_t *p, size_t n) {
     size_t budget = 256u << 20;
     if (!f->parts[0].name) return n <= budget && duplicate(&f->parts[0].data, p, n);
     if (n < 16 || memcmp(p, "TPF\0", 4) || p[12] || p[13] != 3) return false;
     size_t pos = p[15] & 1 ? 48 : 16;
-    unsigned count = word(p + 8);
+    unsigned count = read_u32(p + 8);
     if (!count || count > 4096) return false;
     for (unsigned i = 0; i < count; i++) {
         if (pos + 20 > n || p[pos + 9]) return false;
-        size_t off = word(p + pos), len = word(p + pos + 4), name = word(p + pos + 12), extra = word(p + pos + 16);
+        size_t off = read_u32(p + pos), len = read_u32(p + pos + 4), name = read_u32(p + pos + 12),
+               extra = read_u32(p + pos + 16);
         if (off + len > n || name >= n || name % 2 || extra > 4096) return false;
         for (size_t j = 0; j < f->count; j++) {
             part *entry = &f->parts[j];
@@ -111,7 +112,7 @@ static bool extract(er_file *f, const uint8_t *p, size_t n) {
         pos += 20;
         while (extra--) {
             if (pos + 8 > n) return false;
-            pos += 8 + word(p + pos + 4);
+            pos += 8 + read_u32(p + pos + 4);
             if (pos > n) return false;
         }
     }

@@ -1,6 +1,5 @@
 #include "internal.h"
 #include <MinHook.h>
-extern bool uses_layer(er_layer);
 typedef struct {
     uintptr_t cmd;
     uint32_t priority, pad;

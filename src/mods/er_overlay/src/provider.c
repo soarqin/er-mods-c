@@ -40,12 +40,12 @@ static void unsubscribe(uint64_t id) {
     }
     ReleaseSRWLockExclusive(&clients_lock);
 }
-void draw_clients(er_layer layer, er_frame *frame, float w, float h) {
+void draw_clients(er_layer layer, float w, float h) {
     AcquireSRWLockShared(&clients_lock);
     for (subscription *n = clients; n; n = n->next) {
         er_overlay_client *c = &n->client;
         if (c->draw && c->layer == layer) {
-            c->draw(c->user, frame, w, h);
+            c->draw(c->user, w, h);
             end_panel(1, 0, 0);
         }
     }
@@ -88,10 +88,6 @@ __declspec(dllexport) const er_overlay_api_t *er_overlay_api_get(void) {
         .end_panel = end_panel,
         .key = key,
         .text = label,
-        .game_version = game_version,
-        .module_folder = module_folder,
-        .game_language = game_language,
-        .dlc_installed = dlc_installed,
     };
     return &api;
 }
@@ -103,8 +99,6 @@ static DWORD WINAPI run(void *module) {
     if (err) {
         report(err);
         if (!scene.submit) return 1;
-        // Drawing clients can run without the optional native map and file adapters.
-        game = (GameBindings){0};
     }
     if (!install_hooks()) {
         report("er_overlay: cannot install scene hooks");

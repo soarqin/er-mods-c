@@ -5,9 +5,9 @@ static DWORD WINAPI connect_overlay(void *arg) {
     wchar_t path[1024];
     DWORD n = GetModuleFileNameW(module, path, _countof(path));
     FILE *f = NULL;
-    if (n && n < _countof(path) - 8) {
+    if (n && n < _countof(path)) {
         wchar_t *name = wcsrchr(path, '\\');
-        if (name) {
+        if (name && (size_t)(name + 1 - path) + wcslen(L"minimap.ini") < _countof(path)) {
             wcscpy(name + 1, L"minimap.ini");
             f = _wfopen(path, L"r");
         }

@@ -82,9 +82,18 @@ void read_config(FILE *fp) {
     preset candidates[64];
     unsigned count = 0;
     char order[4096] = "", section[128] = "", line[4096];
+    bool first = true;
     while (fp && fgets(line, sizeof line, fp)) {
-        char *k = trim(line);
-        if (!strncmp(k, "\xef\xbb\xbf", 3)) k += 3;
+        size_t len = strlen(line);
+        if (len == sizeof line - 1 && line[len - 1] != '\n') {
+            int ch;
+            while ((ch = fgetc(fp)) != EOF && ch != '\n')
+                ;
+        }
+        char *k = line;
+        if (first && !strncmp(k, "\xef\xbb\xbf", 3)) k += 3;
+        first = false;
+        k = trim(k);
         if (!*k || *k == '#' || *k == ';') continue;
         if (*k == '[') {
             char *end = strchr(k, ']');
@@ -122,7 +131,7 @@ void read_config(FILE *fp) {
             if (IS(k, "width") && measure(v, &m, false) && !m.ratio && m.value >= 0) cfg.border = m.value;
         } else if (IS(section, "presets") && IS(k, "order"))
             strcpy(order, v);
-        else if (!strncmp(section, "preset.", 7)) {
+        else if (!_strnicmp(section, "preset.", 7)) {
             char *name = section + 7;
             if (!*name || strlen(name) > 64 ||
                 strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != strlen(name))

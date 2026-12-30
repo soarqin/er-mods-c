@@ -105,7 +105,7 @@ static void content(const preset *p, er_box box, const snapshot *s, const catalo
         draw_icon(BEARING, false, box.w - size * .5f, size * .5f, size / c->icons[BEARING]->w, t.angle);
     }
 }
-void draw_map(void *unused, er_frame *frame, float w, float h) {
+void draw_map(void *unused, float w, float h) {
     static bool show = true;
     static unsigned index;
     if (!api->visible()) {

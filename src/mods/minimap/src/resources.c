@@ -2,6 +2,7 @@
 
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
+#define STBI_NO_STDIO
 #define STBI_ONLY_ZLIB
 #define STBI_SUPPORT_ZLIB
 #include "stb_image.h"
@@ -55,9 +56,11 @@ static bool mask_file(void *ctx, const wchar_t *name, er_bytes b) {
     return fields(b, mask_tag, &map);
 }
 static bool directory(er_bytes index, er_bytes mask) {
-    if (index.size < 64 || u32(index.data + 12) > 65536) return false;
+    if (!index.data || !mask.data || index.size < 64) return false;
+    unsigned count = u32(index.data + 12);
+    if (!count || count > 65536) return false;
     free(keys);
-    keys = calloc(u32(index.data + 12), sizeof *keys);
+    keys = calloc(count, sizeof *keys);
     key_count = 0;
     memset(masks, 0, sizeof masks);
     if (!keys || !binder(index, index_entry, NULL) || !key_count || !binder(mask, mask_file, NULL)) return false;
@@ -118,7 +121,7 @@ void update_resources(void) {
             er_bytes b;
             int status = api->poll(files[4], i, &b);
             if (!status) return;
-            if (status < 0 || b.size < 128) continue;
+            if (status < 0 || b.size < 128 || memcmp(b.data, "DDS ", 4)) continue;
             atlas[i] = (image){b, NULL, u32(b.data + 16), u32(b.data + 12)};
             loaded++;
         }
@@ -145,7 +148,7 @@ static LONG imported_count;
 void update_runtime(const MfgMapAPI *b) {
     unsigned used = 0;
     size_t budget = 64u << 20;
-    for (unsigned i = 0; i < b->icon_count; i++) {
+    for (unsigned i = 0; i < b->icon_count && used < MFG_MAP_MAX_ICONS; i++) {
         MfgMapIcon icon;
         if (b->get_icon(i, &icon) || !icon.lossless2 || !icon.matrix || icon.matrix_size > 64 || icon.lossless2_size < 9 ||
             icon.lossless2_size > 1048576)
@@ -226,7 +229,7 @@ const catalog *prepare(void) {
     return InterlockedCompareExchange(&icons_ready, 0, 0) ? &icons : NULL;
 }
 static er_bytes tile_dds(er_bytes b) {
-    if (b.size < 36 || memcmp(b.data, "TPF\0", 4) || u32(b.data + 8) != 1 || b.data[12] || b.data[13] != 3)
+    if (!b.data || b.size < 36 || memcmp(b.data, "TPF\0", 4) || u32(b.data + 8) != 1 || b.data[12] || b.data[13] != 3)
         return (er_bytes){0};
     unsigned i = b.data[15] & 1 ? 48 : 16;
     if (b.size < i + 20) return (er_bytes){0};

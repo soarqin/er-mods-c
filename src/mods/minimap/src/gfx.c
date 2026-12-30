@@ -67,6 +67,7 @@ static matrix read_matrix(reader *r) {
     return m;
 }
 bool gfx_matrix(er_bytes b, matrix *out) {
+    if (!out || (!b.data && b.size)) return false;
     reader r = {b.data, b.size};
     *out = read_matrix(&r);
     return !r.bad;
@@ -139,7 +140,7 @@ static bool layout_tag(void *ctx, const wchar_t *tag, er_bytes b) {
         unsigned half = 0;
         sprite s = {.atlas = m->atlas};
         if (!attribute(b, "name", name, sizeof name) || !number(b, "x", &s.x) || !number(b, "y", &s.y) ||
-            !number(b, "width", &s.w) || !number(b, "height", &s.h) || s.atlas >= c->count)
+            !number(b, "width", &s.w) || !number(b, "height", &s.h) || !s.w || !s.h || s.atlas >= c->count)
             return false;
         if (number(b, "half", &half) && half) return true;
         if (m->count >= 65536) return false;
@@ -227,7 +228,7 @@ static bool timeline(movie *m, reader r, unsigned id, unsigned frames, unsigned 
             take(&t, 6);
             unsigned len = get(&t, 1);
             const uint8_t *name = take(&t, len);
-            if (t.bad || key >= 65536 || m->chars[key].image) break;
+            if (t.bad || !key || key >= 65536 || m->chars[key].image || m->chars[key].frames) break;
             char *str = calloc(len + 1, 1);
             if (!str) break;
             memcpy(str, name, len);
@@ -311,10 +312,13 @@ static bool resolve(movie *m) {
     if (!base || !icon || !m->item || !m->chars[base->id].n) return false;
     const char *layers[] = {"AreaList", "ItemList", "WarpList", "MemoList", "MarkerList", "Dead", "Player"};
     display d = m->chars[base->id].frames[0];
-    unsigned n = 0;
+    unsigned n = 0, seen = 0;
     for (unsigned i = 0; i < d.n; i++)
         for (unsigned j = 0; j < LAYERS; j++)
-            if (n < LAYERS && d.items[i].name && !strcmp(d.items[i].name, layers[j])) c->order[n++] = j;
+            if (!(seen & (1u << j)) && d.items[i].name && !strcmp(d.items[i].name, layers[j])) {
+                seen |= 1u << j;
+                c->order[n++] = j;
+            }
     if (n != LAYERS) return false;
     unsigned budget = 65536;
     placement a = {.id = icon->id, .m = identity, .scale = {1, 1, 1, 1}};
@@ -381,7 +385,9 @@ void free_catalog(catalog *c) {
     *c = (catalog){0};
 }
 bool parse_icons(catalog *c, er_bytes gfx, er_bytes layouts) {
-    if (gfx.size < 12 || memcmp(gfx.data, "GFX\x0b", 4)) return false;
+    if (!c) return false;
+    *c = (catalog){0};
+    if (!gfx.data || gfx.size < 12 || memcmp(gfx.data, "GFX\x0b", 4)) return false;
     size_t n = u32(gfx.data + 4);
     if (n > gfx.size || n < 12) return false;
     reader r = {gfx.data + 8, n - 8};

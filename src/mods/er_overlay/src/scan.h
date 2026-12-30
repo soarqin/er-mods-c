@@ -1,7 +1,7 @@
 #pragma once
 #include <er_overlay/er_overlay_api.h>
 typedef struct Addresses {
-    uint32_t submit, enqueue, consume, pixelFormat;
+    uint32_t submit, enqueue, pixelFormat;
     uint32_t renderViewVtable, textureVtable;
     uint32_t swapChainsOffset, viewportOffset, contextEnvironmentOffset;
     uint32_t backendOffset, queueOffset;
@@ -9,8 +9,8 @@ typedef struct Addresses {
     uint32_t queueIndexOffset, queuesOffset;
 } Addresses;
 typedef struct GameBindings {
-    uint32_t submit, flush, enqueue, cancel;
-    uint32_t manager, allocator, retirePoolOwner;
+    uint32_t submit, flush;
+    uint32_t manager, allocator;
     uint32_t menu, gameData, eventFlags, field, repository, reveal;
     ERGameLayout layout;
 } GameBindings;

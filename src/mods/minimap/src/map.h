@@ -68,14 +68,14 @@ typedef struct sprite {
 typedef struct {
     unsigned count;
     wchar_t *names[512];
-    sprite *icons[STAMP + 11];
+    sprite *icons[STAMP + 10];
     layer order[LAYERS];
 } catalog;
 bool parse_icons(catalog *, er_bytes, er_bytes);
 void free_catalog(catalog *);
 void update_resources(void);
 void update_runtime(const MfgMapAPI *);
-void draw_map(void *, er_frame *, float, float);
+void draw_map(void *, float, float);
 void draw_icon(unsigned id, bool runtime, float x, float y, float size, float angle);
 void draw_tile(int layer, int x, int y, uint32_t mask, er_quad q);
 const catalog *prepare(void);

@@ -94,41 +94,32 @@ bool visible(void) {
         !READ(controls + 21, nowLoading) || !READ(controls + 61, worldMap))
         return false;
     if (!READ(gameDataGlobal, gameData) || (gameData && !READ(gameData + 0x58, player))) return false;
-    // Early boot may have no character data. Hide resource status then;
-    // explicit LogoMenu is checked below even when data is already allocated.
-    ERDisplayState next = {loading != 0 || ((loadingMenu | nowLoading) & 1) != 0 || !gameData || !player, (worldMap & 1) != 0};
-    if (!next.loadingOrLogo) {
-        // Loading flags begin at zero and character data can exist before the
-        // startup black/logo screens finish. Do not infer "visible" until the
-        // UI owner and its view have been published. This does not require map
-        // coordinates, a minimap snapshot, or overlay resources to be ready.
-        if (!READ(menu + layout.menuOwnerOffset, owner) || !owner || !READ(owner + layout.ownerViewOffset, view) || !view)
-            return false;
-        // CSMenuMan's inline root stack ends immediately before menuOwner.
-        // Its update dispatches directly to LogoMenu while logos are active.
-        // Check this separately: allocating character data does not end logo.
-        const uint32_t ROOTS = 0x30;
-        size_t end = layout.menuOwnerOffset - sizeof(uintptr_t);
-        uint64_t count = 0;
-        if (end < ROOTS || end > ROOTS + 16 * sizeof(uintptr_t) || !READ(menu + end, count) ||
-            count > (end - ROOTS) / sizeof(uintptr_t))
-            return false;
-        for (uint64_t i = 0; i < count; ++i) {
-            uintptr_t root = 0;
-            if (!READ(menu + ROOTS + i * sizeof(uintptr_t), root)) return false;
-            if (!root || !type_matches(root, ".?AVLogoMenu@@", &matches, false)) return false;
-            next.loadingOrLogo |= matches;
-        }
+    if (loading || ((loadingMenu | nowLoading | worldMap) & 1) || !gameData || !player) return false;
+    // Loading flags begin at zero and character data can exist before the
+    // startup black/logo screens finish. Do not infer "visible" until the
+    // UI owner and its view have been published.
+    if (!READ(menu + layout.menuOwnerOffset, owner) || !owner || !READ(owner + layout.ownerViewOffset, view) || !view)
+        return false;
+    // CSMenuMan's inline root stack ends immediately before menuOwner.
+    // Its update dispatches directly to LogoMenu while logos are active.
+    const uint32_t ROOTS = 0x30;
+    if (layout.menuOwnerOffset < ROOTS + sizeof(uintptr_t)) return false;
+    size_t end = layout.menuOwnerOffset - sizeof(uintptr_t);
+    uint64_t count = 0;
+    if (end > ROOTS + 16 * sizeof(uintptr_t) || !READ(menu + end, count) || count > (end - ROOTS) / sizeof(uintptr_t))
+        return false;
+    for (uint64_t i = 0; i < count; ++i) {
+        uintptr_t root = 0;
+        if (!READ(menu + ROOTS + i * sizeof(uintptr_t), root)) return false;
+        if (!root || !type_matches(root, ".?AVLogoMenu@@", &matches, false) || matches) return false;
     }
-    // Publishing/replacing the UI can race these independent reads. Keep the
-    // default hidden state instead of exposing a mixture of two generations.
+    // Publishing/replacing the UI can race these independent reads.
     uintptr_t current = 0;
     if (!READ(menuGlobal, current) || current != menu || !READ(gameDataGlobal, current) || current != gameData ||
-        (gameData && (!READ(gameData + 0x58, current) || current != player)) ||
-        (owner && (!READ(menu + layout.menuOwnerOffset, current) || current != owner ||
-                   !READ(owner + layout.ownerViewOffset, current) || current != view)))
+        !READ(gameData + 0x58, current) || current != player || !READ(menu + layout.menuOwnerOffset, current) ||
+        current != owner || !READ(owner + layout.ownerViewOffset, current) || current != view)
         return false;
-    return !next.loadingOrLogo && !next.fullScreenMap;
+    return true;
 }
 static bool categoryStorage(uintptr_t manager, uint32_t category, uintptr_t *result) {
     *result = 0;
@@ -183,18 +174,15 @@ static bool readStorageBit(uintptr_t address, uint32_t remainder, bool *value) {
     return true;
 }
 static uintptr_t table(unsigned group) {
-    if (group >= game.layout.repositoryGroups) return 0;
+    if (!game.repository || group >= game.layout.repositoryGroups) return 0;
     uintptr_t repo = ptr(base + game.repository);
-    return ptr(ptr(ptr(repo + 0x88 + group * 72) + 0x80) + 0x80);
+    uintptr_t entry = repo ? ptr(repo + 0x88 + (size_t)group * 72) : 0;
+    uintptr_t cap = entry ? ptr(entry + 0x80) : 0;
+    return cap ? ptr(cap + 0x80) : 0;
 }
 static int by_offset(const void *a, const void *b) {
     uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
     return (x > y) - (x < y);
-}
-static uint32_t u32(const void *p) {
-    uint32_t v;
-    memcpy(&v, p, 4);
-    return v;
 }
 bool rows(uint32_t group, er_row_fn callback, void *user) {
     uintptr_t t = table(group);
@@ -214,12 +202,12 @@ bool rows(uint32_t group, er_row_fn callback, void *user) {
     if (!p || !bounds || !copy_at(t, p, size)) goto done;
     unsigned k = 0;
     if (size > end) bounds[k++] = size;
-    if (u32(hdr) >= end && u32(hdr) <= (64u << 20)) bounds[k++] = u32(hdr);
+    if (read_u32(hdr) >= end && read_u32(hdr) <= (64u << 20)) bounds[k++] = read_u32(hdr);
     for (unsigned i = 0; i < n; i++) {
         uint8_t *e = p + start + i * stride;
         for (unsigned j = 1; j <= 2; j++) {
-            uint32_t off = u32(e + j * stride / 3);
-            if (wide && u32(e + j * 8 + 4)) goto done;
+            uint32_t off = read_u32(e + j * stride / 3);
+            if (wide && read_u32(e + j * 8 + 4)) goto done;
             if (!off && j == 2) continue;
             if (off < end || off > (64u << 20)) goto done;
             bounds[k++] = off;
@@ -228,7 +216,7 @@ bool rows(uint32_t group, er_row_fn callback, void *user) {
     qsort(bounds, k, 4, by_offset);
     for (unsigned i = 0; i < n; i++) {
         uint8_t *e = p + start + i * stride;
-        unsigned off = u32(e + stride / 3), lo = 0, hi = k;
+        unsigned off = read_u32(e + stride / 3), lo = 0, hi = k;
         while (lo < hi) {
             unsigned mid = (lo + hi) / 2;
             if (bounds[mid] <= off)
@@ -239,10 +227,10 @@ bool rows(uint32_t group, er_row_fn callback, void *user) {
         if (lo >= k) continue;
         unsigned bytes = bounds[lo] - off;
         if (bounds[lo] <= size)
-            callback(user, u32(e), p + off, bytes);
+            callback(user, read_u32(e), p + off, bytes);
         else if (size == end && bytes <= 65536) {
             uint8_t *tmp = malloc(bytes);
-            if (tmp && copy_at(t + off, tmp, bytes)) callback(user, u32(e), tmp, bytes);
+            if (tmp && copy_at(t + off, tmp, bytes)) callback(user, read_u32(e), tmp, bytes);
             free(tmp);
         }
     }
@@ -286,7 +274,9 @@ static bool event(uint32_t id, bool *v) {
 }
 bool flag(uint32_t id) {
     if (!game.eventFlags) return false;
-    if (GetTickCount64() >= flags_refresh && !reset_flags(ptr(base + game.eventFlags))) return false;
+    uintptr_t cur = ptr(base + game.eventFlags);
+    if (!cur) return false;
+    if ((cur != flags || GetTickCount64() >= flags_refresh) && !reset_flags(cur)) return false;
     bool v;
     return event(id, &v) && v;
 }
@@ -299,7 +289,7 @@ static void piece(void *ctx, uint32_t id, const uint8_t *row, size_t n) {
     unsigned layer = id / 100, bit = id % 100;
     if (bit >= 32 || (layer > 1 && layer != 10)) return;
     bool v = false;
-    if (n < 8 || !event(u32(row + 4), &v)) p->bad = true;
+    if (n < 8 || !event(read_u32(row + 4), &v)) p->bad = true;
     if (v) p->masks[layer == 10 ? 2 : layer] |= 1u << bit;
 }
 bool map_state(ERMapState *s, float *angle) {
@@ -338,7 +328,9 @@ bool map_state(ERMapState *s, float *angle) {
     s->generation = epoch;
     memcpy(s->activeMasks, p.masks, sizeof p.masks);
     if (angle) {
-        uintptr_t cam = ptr(ptr(ptr(base + game.field) + 0x20) + 0x18);
+        uintptr_t field = game.field ? ptr(base + game.field) : 0;
+        uintptr_t holder = field ? ptr(field + 0x20) : 0;
+        uintptr_t cam = holder ? ptr(holder + 0x18) : 0;
         float yaw[3];
         *angle = cam && READ(cam + 0x10, yaw) && isfinite(yaw[0]) && isfinite(yaw[2]) ? atan2f(yaw[2], yaw[0]) : 0;
     }

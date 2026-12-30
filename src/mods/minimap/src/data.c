@@ -42,7 +42,7 @@ static void saved(snapshot *s, bool memo) {
     for (unsigned i = 0; i < first.capacity; i++)
         live += a[i].id >= 0;
     if (live != count) return;
-    for (unsigned i = 0; i < first.capacity && (memo || i < 5); i++) {
+    for (unsigned i = 0; i < first.capacity && (memo || i < 5) && s->placed < _countof(s->saved); i++) {
         record p = a[i];
         if (p.id < 0 || !isfinite(p.x) || !isfinite(p.y) || !p.icon || p.icon > (memo ? 10 : 1) ||
             p.map != (s->map == 2 ? 10 : s->map))
@@ -149,7 +149,7 @@ static void grace(void *user, uint32_t id, const uint8_t *p, size_t bytes) {
     er_bonfire_warp_param_t row = {0};
     if (bytes < 48) return;
     memcpy(&row, p, bytes < sizeof row ? bytes : sizeof row);
-    bool home = id == c->home;
+    bool home = c->home && id == c->home;
     if (!home && !api->flag(row.eventflagId)) return;
     const ERGameLayout *layout = api->layout();
     bool alt = layout->alternateIcons && bytes >= sizeof row && has_text(p, true, 168);
@@ -159,7 +159,10 @@ static void grace(void *user, uint32_t id, const uint8_t *p, size_t bytes) {
         if (u32(e + 0x238) != id) continue;
         unsigned offset = e[layout->graceNormalOffset] ? 0x248 : 0x288;
         if (alt) offset += 0x80;
-        if (offset + 4 <= layout->graceStride) icon = u32(e + offset);
+        if (offset + 4 <= layout->graceStride) {
+            unsigned live = u32(e + offset);
+            if (live) icon = live;
+        }
         break;
     }
     unsigned raw = raw_map(row.areaNo, row.gridXNo, row.gridZNo);
@@ -242,13 +245,17 @@ static void collect(snapshot *s) {
         if (!READ(a + 8, v->origin) || !READ(a + 12, v->params) ||
             (v->origin[3] != 60 && (v->origin[3] != 61 || !(l->mapMask & 4))))
             continue;
-        v->head = ptr(ptr(a + 40) + 16);
+        uintptr_t map = ptr(a + 40);
+        v->head = map ? ptr(map + 16) : 0;
         c.n++;
     }
-    uintptr_t start = ptr(view + 0x2e8), bytes = ptr(view + 0x2f0) - start;
-    if (start && bytes && bytes < 2000 * l->graceStride && !(bytes % l->graceStride)) {
-        c.graces = malloc(bytes);
-        if (c.graces && read_at(start, c.graces, bytes)) c.bytes = bytes;
+    uintptr_t start = ptr(view + 0x2e8), end = ptr(view + 0x2f0);
+    if (l->graceStride && start && end > start) {
+        size_t bytes = end - start;
+        if (bytes < (size_t)2000 * l->graceStride && !(bytes % l->graceStride)) {
+            c.graces = malloc(bytes);
+            if (c.graces && read_at(start, c.graces, bytes)) c.bytes = bytes;
+        }
     }
     api->rows(141, common, &c);
     api->rows(43, grace, &c);

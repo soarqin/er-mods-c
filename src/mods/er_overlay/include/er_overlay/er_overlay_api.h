@@ -20,11 +20,6 @@ typedef struct {
     uintptr_t viewModel;
 } ERMapState;
 
-typedef struct {
-    bool loadingOrLogo;
-    bool fullScreenMap;
-} ERDisplayState;
-
 // CPU layout validated at startup. A zero mapMask indicates unavailable map bindings.
 typedef struct {
     uint32_t size;
@@ -41,7 +36,6 @@ typedef struct {
 
 typedef struct er_file er_file;
 typedef struct er_texture er_texture;
-typedef struct er_frame er_frame;
 typedef struct {
     const uint8_t *data;
     size_t size;
@@ -65,7 +59,7 @@ typedef struct {
     void *user;
     // 60 Hz worker. May overlap draw. Neither callback may change registrations.
     void (*update)(void *user);
-    void (*draw)(void *user, er_frame *frame, float width, float height);
+    void (*draw)(void *user, float width, float height);
 } er_overlay_client;
 typedef void (*er_row_fn)(void *user, uint32_t id, const uint8_t *row, size_t size);
 typedef struct {
@@ -99,10 +93,5 @@ typedef struct {
     // Low byte is VK, next byte uses Win32 MOD_* flags.
     bool (*key)(unsigned chord, bool pressed);
     void (*text)(const wchar_t *, float center_x, float center_y, float size, uint32_t color);
-    // Shared metadata, available from worker and draw callbacks.
-    uint64_t (*game_version)(void);
-    const wchar_t *(*module_folder)(void);
-    const wchar_t *(*game_language)(void);
-    bool (*dlc_installed)(void);
 } er_overlay_api_t;
 typedef const er_overlay_api_t *(*er_overlay_api_get_t)(void);

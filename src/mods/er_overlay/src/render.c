@@ -20,7 +20,7 @@ struct er_texture {
     uint64_t uploaded, last;
     bool retired;
 };
-struct er_frame {
+static struct {
     ID3D12Device *device;
     ID3D12CommandQueue *queue;
     ID3D12Fence *fence;
@@ -43,8 +43,7 @@ struct er_frame {
     er_layer layer;
     DXGI_FORMAT format;
     float w, h;
-};
-static er_frame r;
+} r;
 static uint64_t epoch;
 static SRWLOCK lock = SRWLOCK_INIT;
 uint64_t generation(void) {
@@ -210,7 +209,7 @@ static er_texture *make_texture(unsigned w, unsigned h, DXGI_FORMAT fmt, const u
         return NULL;
     }
     for (unsigned y = 0; y < num; y++)
-        memcpy(dst + y * layout.Footprint.RowPitch, pixels + y * pitch, pitch);
+        memcpy(dst + (size_t)y * layout.Footprint.RowPitch, pixels + (size_t)y * pitch, pitch);
     CALL(t->staging, Unmap, 0, NULL);
     D3D12_TEXTURE_COPY_LOCATION src = {
         .pResource = t->staging, .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = layout};
@@ -228,41 +227,41 @@ er_texture *dds(er_bytes b) {
     if (!b.data || b.size < 128 || memcmp(b.data, "DDS ", 4)) return NULL;
     memcpy(a, b.data, b.size >= 148 ? 148 : 128);
     unsigned w = a[4], h = a[3], fmt = 0, off = 128;
-    if (a[1] != 124 || a[19] != 32 || a[6] > 1 || a[28] || !w || !h || w > 16384 || h > 16384) return NULL;
+    if (a[1] != 124 || a[19] != 32 || !(a[20] & 4) || a[6] > 1 || a[28] || !w || !h || w > 16384 || h > 16384) return NULL;
     switch (a[21]) {
     case 0x30315844:
-        if (a[33] != 3 || (a[34] & 4) || a[35] != 1) return NULL;
+        if (b.size < 148 || a[33] != 3 || (a[34] & 4) || a[35] != 1) return NULL;
         fmt = a[32];
         off = 148;
         break;
     case 0x31545844:
-        fmt = 71;
+        fmt = DXGI_FORMAT_BC1_UNORM;
         break;
     case 0x33545844:
-        fmt = 74;
+        fmt = DXGI_FORMAT_BC2_UNORM;
         break;
     case 0x35545844:
-        fmt = 77;
+        fmt = DXGI_FORMAT_BC3_UNORM;
         break;
     default:
         return NULL;
     }
     unsigned block;
     switch (fmt) {
-    case 28:
-    case 29:
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
         block = 0;
         break;
-    case 71:
-    case 72:
+    case DXGI_FORMAT_BC1_UNORM:
+    case DXGI_FORMAT_BC1_UNORM_SRGB:
         block = 8;
         break;
-    case 74:
-    case 75:
-    case 77:
-    case 78:
-    case 98:
-    case 99:
+    case DXGI_FORMAT_BC2_UNORM:
+    case DXGI_FORMAT_BC2_UNORM_SRGB:
+    case DXGI_FORMAT_BC3_UNORM:
+    case DXGI_FORMAT_BC3_UNORM_SRGB:
+    case DXGI_FORMAT_BC7_UNORM:
+    case DXGI_FORMAT_BC7_UNORM_SRGB:
         block = 16;
         break;
     default:
@@ -273,8 +272,11 @@ er_texture *dds(er_bytes b) {
     if (b.size < off + (size_t)pitch * rows) return NULL;
     return make_texture(w, h, fmt, b.data + off, pitch, rows);
 }
+static bool valid_texture(const er_texture *t) {
+    return t >= r.textures + 1 && t < r.textures + SLOTS;
+}
 void retire(er_texture *t) {
-    if (t) t->retired = true;
+    if (valid_texture(t)) t->retired = true;
 }
 
 static void bind(D3D12_CPU_DESCRIPTOR_HANDLE target, float w, float h, bool panel) {
@@ -288,7 +290,7 @@ static void bind(D3D12_CPU_DESCRIPTOR_HANDLE target, float w, float h, bool pane
     CALL(r.list, OMSetRenderTargets, 1, &target, FALSE, NULL);
 }
 static void emit(const er_quad *q, er_texture *t, unsigned mode, float alpha) {
-    if (t && (t->retired || !t->resource)) return;
+    if (!q || (t && (!valid_texture(t) || t->retired || !t->resource))) return;
     if (t) t->last = r.seq + 1;
     uint32_t c = q->color;
     struct {
@@ -328,7 +330,9 @@ void quad(const er_quad *q, er_texture *t) {
     emit(q, t, t ? 1 : 0, 1);
 }
 bool begin_panel(er_box box) {
-    if (r.panel || !(box.w >= 1 && box.w <= 16384 && box.h >= 1 && box.h <= 16384)) return false;
+    if (r.panel || !isfinite(box.x) || !isfinite(box.y) || !isfinite(box.radius) ||
+        !(box.w >= 1 && box.w <= 16384 && box.h >= 1 && box.h <= 16384))
+        return false;
     unsigned w = (unsigned)box.w, h = (unsigned)box.h;
     if (!r.surface || w != r.sw || h != r.sh) {
         retire(r.surface);
@@ -350,6 +354,10 @@ bool begin_panel(er_box box) {
 void end_panel(float opacity, uint32_t color, float stroke) {
     if (!r.panel) return;
     r.panel = false;
+    if (!isfinite(opacity) || opacity < 0)
+        opacity = 0;
+    else if (opacity > 1)
+        opacity = 1;
     barrier(r.surface, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     bind(r.target, r.screen.Width, r.screen.Height, false);
     er_box b = r.box;
@@ -450,7 +458,7 @@ static void frame(ID3D12Device *d, ID3D12CommandQueue *q, D3D12_VIEWPORT screen,
     bind(target, screen.Width, screen.Height, false);
     input(seq);
     if (stop_key && key(stop_key, true)) InterlockedExchange(&stop_requested, 1);
-    draw_clients(layer, &r, screen.Width, screen.Height);
+    draw_clients(layer, screen.Width, screen.Height);
     if (FAILED(ID3D12GraphicsCommandList_Close(r.list))) {
         r.broken = true;
         return;
@@ -461,12 +469,15 @@ static void frame(ID3D12Device *d, ID3D12CommandQueue *q, D3D12_VIEWPORT screen,
     if (FAILED(CALL(q, Signal, r.fence, ++r.seq))) r.broken = true;
 }
 void render_scene(uintptr_t ctx, uintptr_t system, er_layer layer, uint64_t seq) {
-    uintptr_t swap = ptr(system + scene.swapChainsOffset);
-    uintptr_t view = layer == ER_BELOW_UI ? ptr(ptr(ptr(swap + scene.renderPostOffset) + 0x78)) : ptr(swap + 0x70);
-    uintptr_t texture = ptr(view + 8);
-    ID3D12Resource *res = (void *)ptr(texture + 0x20);
-    ID3D12CommandQueue *q =
-        (void *)ptr(ptr(ptr(ctx + scene.contextEnvironmentOffset) + scene.backendOffset) + scene.queueOffset);
+    uintptr_t swap = system ? ptr(system + scene.swapChainsOffset) : 0;
+    uintptr_t post = swap && layer == ER_BELOW_UI ? ptr(swap + scene.renderPostOffset) : 0;
+    uintptr_t slot = post ? ptr(post + 0x78) : 0;
+    uintptr_t view = layer == ER_BELOW_UI ? (slot ? ptr(slot) : 0) : (swap ? ptr(swap + 0x70) : 0);
+    uintptr_t texture = view ? ptr(view + 8) : 0;
+    ID3D12Resource *res = texture ? (void *)ptr(texture + 0x20) : NULL;
+    uintptr_t env = ctx ? ptr(ctx + scene.contextEnvironmentOffset) : 0;
+    uintptr_t backend = env ? ptr(env + scene.backendOffset) : 0;
+    ID3D12CommandQueue *q = backend ? (void *)ptr(backend + scene.queueOffset) : NULL;
     D3D12_VIEWPORT screen;
     D3D12_CPU_DESCRIPTOR_HANDLE target;
     uint32_t code;
@@ -541,7 +552,7 @@ void label(const wchar_t *text, float x, float y, float height, uint32_t color) 
     static glyph_run runs[32];
     static uint64_t device;
     if (!height) height = font_size;
-    if (!text || !*text || wcslen(text) >= 128 || height <= 0) return;
+    if (!text || !*text || wcslen(text) >= 128 || !(height > 0 && isfinite(height))) return;
     if (epoch != device) {
         memset(runs, 0, sizeof runs);
         device = epoch;

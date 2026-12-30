@@ -27,7 +27,7 @@ Link the CMake interface target `er_overlay::headers`. Resolve the export from t
 static const er_overlay_api_t *overlay;
 static uint64_t registration;
 
-static void draw(void *user, er_frame *frame, float width, float height) {
+static void draw(void *user, float width, float height) {
     overlay->text(L"Ready", width * 0.5f, 40, 0, 0xffffffff);
 }
 

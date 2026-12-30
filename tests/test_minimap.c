@@ -27,7 +27,7 @@ int main(int argc, char **argv) {
     CHECK(b.x == 1565 && b.y == 10 && b.w == 345 && b.radius == 172.5f);
     fp = tmpfile();
     CHECK(fp);
-    fputs("[controls]\ntoggle=CTRL+M\ncycle=F2\n[presets]\norder=a,b,a,missing\n[preset.a]\nwidth=50%\nheight=0.8\nrotate="
+    fputs("\xef\xbb\xbf  [controls]\ntoggle= CTRL + M \ncycle=F2\n[presets]\norder=a,b,a,missing\n[Preset.a]\nwidth=50%\nheight=0.8\nrotate="
           "true\nmargin_left=-5%\nmargin_bottom=24px\n[preset.b]\nzoom=0\n",
           fp);
     rewind(fp);
@@ -36,8 +36,9 @@ int main(int argc, char **argv) {
     CHECK(cfg.count == 2 && cfg.toggle == ((MOD_CONTROL << 8) | 'M') && cfg.cycle == VK_F2);
     b = position(cfg.list, 1000, 1200);
     CHECK(b.w == 500 && b.h == 500 && fabsf(b.x + 50) < .001f && b.y == 676);
-    catalog c = {0};
-    CHECK(!parse_icons(&c, (er_bytes){0}, (er_bytes){0}));
+    catalog c;
+    memset(&c, 0xaa, sizeof c);
+    CHECK(!parse_icons(&c, (er_bytes){0}, (er_bytes){0}) && !c.count);
     if (argc == 3) {
         er_bytes gfx = load(argv[1]), layouts = load(argv[2]);
         CHECK(parse_icons(&c, gfx, layouts));

@@ -3,7 +3,7 @@
 
 bool binder(er_bytes b, entry_fn visit, void *context) {
     const uint8_t *p = b.data;
-    if (b.size < 64) return false;
+    if (!p || b.size < 64) return false;
     bool index = !memcmp(p, "BHF4", 4);
     size_t count = u32(p + 12);
     if ((!index && memcmp(p, "BND4", 4)) || count > 65536 || count > (b.size - 64) / 36 || u32(p + 16) != 64 ||
@@ -20,7 +20,7 @@ bool binder(er_bytes b, entry_fn visit, void *context) {
 }
 // Bounded scan of the two flat, attribute-only game XML formats. No entity expansion.
 bool fields(er_bytes b, entry_fn visit, void *ctx) {
-    if (!b.size || b.size > 4194304) return false;
+    if (!b.data || !b.size || b.size > 4194304) return false;
     const uint8_t *p = b.data, *end = p + b.size;
     char *utf8 = NULL;
     if (b.size >= 2 && ((p[0] == 255 && p[1] == 254) || p[1] == 0)) {
@@ -84,7 +84,7 @@ bool attribute(er_bytes b, const char *key, char *out, size_t cap) {
 }
 bool number(er_bytes b, const char *k, unsigned *v) {
     char buf[16], *end;
-    if (!attribute(b, k, buf, sizeof buf) || !isdigit(buf[0])) return false;
+    if (!attribute(b, k, buf, sizeof buf) || !isdigit((unsigned char)buf[0])) return false;
     unsigned long long u = strtoull(buf, &end, 10);
     if (*end || u > UINT32_MAX) return false;
     *v = (unsigned)u;
