@@ -3,6 +3,7 @@
 A collection of quality-of-life mods for the PC (Steam) version of *ELDEN RING*, written in C.
 `er_param`, `almighty_kale` and `itemlot_rate` target Steam patches starting at 1.02. They use signature scanning without checking the game version.
 `nightreign_graces` uses signature scanning. See the [tested Steam patches](#nightreign_graces).
+`er_overlay` and `minimap` use the native UI scene on [supported builds](#er_overlay-and-minimap).
 For the remaining mods: support all game patches.
 
 Each mod is built as a standalone DLL. Load the DLLs into the game with your preferred DLL loader/injector.
@@ -28,6 +29,14 @@ Options (`almighty_kale.ini`):
 ### autoloot
 
 Automatically picks up items and lost runes lying on the ground — no need to press the interact button.
+
+### er_overlay and minimap
+
+Load `er_overlay.dll` and `minimap.dll` through your existing mod loader. Keep each INI beside its DLL. The provider exports a [versioned C interface](src/mods/er_overlay/include/er_overlay/er_overlay_api.h). It never searches a plugin directory or loads other mods. Minimap registers through that interface. It only needs `er_param` headers at build time.
+
+**M** cycles through compact, large and hidden. **N** toggles graces and landmarks. Set `full_map` in [minimap.ini](src/mods/minimap/minimap.ini) to reveal terrain locally. Marker visibility still follows game progress. See the [installation and API notes](src/mods/er_overlay/README.md) for controls, presets, compatibility and testing.
+
+Offline checks of UI_SCENE, file and map signatures passed on 21 supplied builds from 1.05 to 1.17.2. The 1.02 through 1.04.1 samples lack the required scene callback. The checks do not launch the game.
 
 ### er_param
 
@@ -148,7 +157,7 @@ cmake -S . -B build -G "Visual Studio 17 2022"
 cmake --build build --config Release
 ```
 
-Each mod is output as its own DLL under `build\bin\dll\`, e.g. `almighty_kale.dll`, `er_param.dll`. For a debug build, use `--config Debug`.
+Each mod is output as its own DLL under `build\bin\dll\`, e.g. `almighty_kale.dll`, `er_param.dll`. For a debug build, use `--config Debug`. Overlay shaders use `fxc.exe` from the Windows SDK at build time. Set `OVERLAY_FXC` if the SDK tools are installed in a custom directory.
 
 With `-DBUILD_TESTING=ON`, both tests below accept paths to local game executables without starting the game. The param test checks the provider and its two dependants. The grace test checks the four combinations of automatic discovery and recovery. This PowerShell example assumes one folder per patch.
 
@@ -159,6 +168,8 @@ $games = (Get-Item '.\versions\*\Game\eldenring.exe').FullName
 ```
 
 ## Credits
+
+- [EROverlay](https://github.com/soarqin/EROverlay) by Soar Qin (MIT) provided the UI scene contracts, map resource formats, settings and minimap behavior. [stb_image](src/mods/minimap/src/stb_image.h) supplies the C zlib decoder for optional MapForGoblins icons.
 
 - [ThomasJClark](https://github.com/ThomasJClark) — [Glorious Merchant](https://github.com/ThomasJClark/elden-ring-glorious-merchant) (MIT), which `almighty_kale` is a 1:1 C port of.
 - [tremwil](https://github.com/tremwil) — for the suggestion and help with the assembly hook wrapper used by `autoloot`.
