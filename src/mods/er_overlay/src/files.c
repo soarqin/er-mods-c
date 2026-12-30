@@ -21,14 +21,12 @@ struct er_file {
     er_file *next;
     wchar_t *path;
     void *allocator;
-    uint64_t id;
     volatile LONG status;
-    volatile LONG released;
-    bool queued, decompress;
+    bool decompress;
     size_t count;
     part parts[];
 };
-static er_file *pending;
+enum { RELEASED = -2 };
 static LONG active;
 static SRWLOCK inbox_lock = SRWLOCK_INIT;
 static er_file *inbox;
@@ -39,14 +37,18 @@ static void destroy(er_file *f) {
     }
     free(f->path);
     free(f);
+    InterlockedDecrement(&active);
 }
 er_file *request(const wchar_t *path, bool decompress, const wchar_t *const *names, size_t count) {
-    if (!game.submit || !path || !*path || wcslen(path) > 1024 || InterlockedCompareExchange(&active, 0, 0) >= 128 ||
-        count > 4096 || (count && !names))
+    if (!game.submit || !path || !*path || wcslen(path) > 1024 || count > 4096 || (count && !names))
         return NULL;
-    er_file *f = calloc(1, sizeof *f + (count ? count : 1) * sizeof(part));
-    if (!f) return NULL;
-    f->count = count ? count : 1;
+    size_t parts = count ? count : 1;
+    er_file *f = InterlockedIncrement(&active) <= 128 ? calloc(1, sizeof *f + parts * sizeof(part)) : NULL;
+    if (!f) {
+        InterlockedDecrement(&active);
+        return NULL;
+    }
+    f->count = parts;
     f->path = _wcsdup(path);
     if (!f->path) {
         destroy(f);
@@ -66,16 +68,9 @@ er_file *request(const wchar_t *path, bool decompress, const wchar_t *const *nam
             return NULL;
         }
     f->decompress = decompress;
-    f->queued = true;
     AcquireSRWLockExclusive(&inbox_lock);
-    if (InterlockedCompareExchange(&active, 0, 0) >= 128) {
-        ReleaseSRWLockExclusive(&inbox_lock);
-        destroy(f);
-        return NULL;
-    }
     f->next = inbox;
     inbox = f;
-    InterlockedIncrement(&active);
     ReleaseSRWLockExclusive(&inbox_lock);
     return f;
 }
@@ -112,33 +107,41 @@ static bool extract(er_file *f, const uint8_t *p, size_t n) {
         pos += 20;
         while (extra--) {
             if (pos + 8 > n) return false;
-            pos += 8 + read_u32(p + pos + 4);
+            pos += (size_t)8 + read_u32(p + pos + 4);
             if (pos > n) return false;
         }
     }
     return true;
 }
+// The last of client release and IO completion owns destruction, even after the worker stops.
+static void finish_file(er_file *f, LONG status) {
+    if (InterlockedExchange(&f->status, status)) destroy(f);
+}
 static void complete(uint32_t status, void *ctx, void *buf, uint64_t size) {
     er_file *f = ctx;
-    bool ok = status == 1 && buf && size && extract(f, buf, size);
+    bool ok = status == 1 && buf && size && InterlockedCompareExchange(&f->status, 0, 0) != RELEASED &&
+              extract(f, buf, size);
     if (buf) {
         void (*dispose)(void *, void *) = (*(void ***)f->allocator)[13];
         dispose(f->allocator, buf);
     }
-    // Last access from game IO. Provider stays resident for the process lifetime.
-    InterlockedExchange(&f->status, ok ? 1 : -1);
+    finish_file(f, ok ? 1 : -1);
 }
 int poll(er_file *f, size_t index, er_bytes *out) {
-    if (!f || !out || index >= f->count || f->released) return -1;
+    if (!out) return -1;
+    *out = (er_bytes){0};
+    if (!f || index >= f->count) return -1;
     LONG status = InterlockedCompareExchange(&f->status, 0, 0);
     if (status != 1) return status;
+    if (!f->parts[index].data.data) return -1;
     *out = f->parts[index].data;
-    return out->data ? 1 : -1;
+    return 1;
 }
 void release_file(er_file *f) {
-    if (f) InterlockedExchange(&f->released, 1);
+    if (f) finish_file(f, RELEASED);
 }
-void pump_files(void) {
+void pump_files(bool stopping) {
+    static er_file *pending;
     AcquireSRWLockExclusive(&inbox_lock);
     while (inbox) {
         er_file *f = inbox;
@@ -148,31 +151,29 @@ void pump_files(void) {
     }
     ReleaseSRWLockExclusive(&inbox_lock);
     if (!pending) return;
-    uintptr_t manager = ptr(base + game.manager);
-    void *allocator = (void *)ptr(base + game.allocator);
+    uintptr_t manager = stopping ? 0 : ptr(base + game.manager);
+    void *allocator = manager ? (void *)ptr(base + game.allocator) : NULL;
     uint8_t ending;
-    bool ready = manager && allocator && READ(manager + 0xe38, ending) && !ending;
+    bool ready = allocator && READ(manager + 0xe38, ending) && !ending;
     int (*submit)(uintptr_t, uint64_t *, const native_request *) = (void *)(base + game.submit);
     void (*flush)(uintptr_t) = (void *)(base + game.flush);
     bool submitted = false;
     for (er_file **p = &pending; *p;) {
         er_file *f = *p;
-        if (InterlockedCompareExchange(&f->released, 0, 0) && (f->queued || InterlockedCompareExchange(&f->status, 0, 0))) {
+        if (stopping || InterlockedCompareExchange(&f->status, 0, 0) == RELEASED) {
             *p = f->next;
-            destroy(f);
-            InterlockedDecrement(&active);
-            continue;
-        }
-        if (f->queued && ready) {
-            f->queued = false;
+            finish_file(f, -1);
+        } else if (ready) {
+            *p = f->next;
             f->allocator = allocator;
+            uint64_t id;
             native_request req = {f->path, allocator, 128, complete, NULL, f, f->decompress ? 64u : 0u};
-            if (submit(manager, &f->id, &req))
-                InterlockedExchange(&f->status, -1);
+            if (submit(manager, &id, &req))
+                finish_file(f, -1);
             else
                 submitted = true;
-        }
-        p = &f->next;
+        } else
+            p = &f->next;
     }
     if (submitted) flush(manager);
 }

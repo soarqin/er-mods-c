@@ -6,15 +6,6 @@ _Static_assert(sizeof(er_world_map_point_param_t) == 256, "point layout");
 
 SRWLOCK snapshot_lock = SRWLOCK_INIT;
 snapshot current;
-static bool read_at(uintptr_t a, void *p, size_t n) {
-    SIZE_T got = 0;
-    return a && ReadProcessMemory(GetCurrentProcess(), (void *)a, p, n, &got) && got == n;
-}
-#define READ(a, v) read_at(a, &(v), sizeof(v))
-static uintptr_t ptr(uintptr_t a) {
-    uintptr_t p;
-    return READ(a, p) ? p : 0;
-}
 typedef struct {
     int32_t id;
     float x, y;
@@ -34,7 +25,7 @@ static void saved(snapshot *s, bool memo) {
         count > first.capacity)
         return;
     size_t bytes = first.capacity * sizeof(record);
-    if (!read_at(first.records, a, bytes) || !read_at(first.records, b, bytes) || !READ(save + 8, after) ||
+    if (!copy_at(first.records, a, bytes) || !copy_at(first.records, b, bytes) || !READ(save + 8, after) ||
         !READ(save + 64, last) || ptr(slot) != save || memcmp(&first, &after, sizeof first) || count != last ||
         memcmp(a, b, bytes))
         return;
@@ -67,25 +58,12 @@ static const conversion *lookup(uintptr_t head, uint32_t raw) {
     if (!head) return NULL;
     conversion *slot = &cache[((raw * 2654435761u) >> 20) ^ (head & 4095)];
     if (slot->head == head && slot->raw == raw) return slot->target ? slot : NULL;
-    uintptr_t node = ptr(head + 8);
-    for (int depth = 0; node && depth < 64; depth++) {
-        uint8_t nil;
-        uint32_t key;
-        if (!READ(node + 25, nil)) return NULL;
-        if (nil) {
-            *slot = (conversion){head, raw};
-            return NULL;
-        }
-        if (!READ(node + 28, key)) return NULL;
-        if (key == raw) {
-            conversion result = {head, raw};
-            if (!READ(node + 32, result.target) || !READ(node + 36, result.delta)) return NULL;
-            *slot = result;
-            return slot;
-        }
-        node = ptr(node + (key < raw ? 16 : 0));
-    }
-    return NULL;
+    uintptr_t node;
+    if (!find_map_node(head, 28, raw, &node)) return NULL;
+    conversion result = {head, raw};
+    if (node && (!READ(node + 32, result.target) || !READ(node + 36, result.delta))) return NULL;
+    *slot = result;
+    return slot->target ? slot : NULL;
 }
 typedef struct {
     snapshot *s;
@@ -99,7 +77,7 @@ static uint32_t raw_map(unsigned area, unsigned x, unsigned z) {
 }
 static void append(collection *c, marker item, uint32_t raw, float x, float z) {
     snapshot *s = c->s;
-    if (!item.icon || (!item.runtime && item.icon >= HOME)) return;
+    if (!item.runtime && (!item.icon || item.icon >= HOME)) return;
     for (unsigned i = 0; i < c->n; i++) {
         converter *v = c->converters + i;
         uint32_t target = raw;
@@ -132,8 +110,8 @@ static bool enabled(unsigned id) {
     return !id || id == UINT_MAX || api->flag(id);
 }
 static bool active(const uint8_t *p, unsigned i, unsigned offset) {
-    if ((int32_t)u32(p + 48 + i * 12) < 0 || !enabled(u32(p + 52 + i * 12)) || !enabled(u32(p + offset + i * 4))) return false;
-    unsigned a = u32(p + 56 + i * 12), b = u32(p + offset + 32 + i * 4);
+    if ((int32_t)read_u32(p + 48 + i * 12) < 0 || !enabled(read_u32(p + 52 + i * 12)) || !enabled(read_u32(p + offset + i * 4))) return false;
+    unsigned a = read_u32(p + 56 + i * 12), b = read_u32(p + offset + 32 + i * 4);
     return (!a || a == UINT_MAX) && (!b || b == UINT_MAX) ? true : !enabled(a) || !enabled(b);
 }
 static bool has_text(const uint8_t *p, bool alt, unsigned offset) {
@@ -142,7 +120,7 @@ static bool has_text(const uint8_t *p, bool alt, unsigned offset) {
     return false;
 }
 static void common(void *user, uint32_t id, const uint8_t *p, size_t bytes) {
-    if (!id && bytes >= 0x27c) ((collection *)user)->home = u32(p + 0x278);
+    if (!id && bytes >= 0x27c) ((collection *)user)->home = read_u32(p + 0x278);
 }
 static void grace(void *user, uint32_t id, const uint8_t *p, size_t bytes) {
     collection *c = user;
@@ -156,11 +134,11 @@ static void grace(void *user, uint32_t id, const uint8_t *p, size_t bytes) {
     unsigned icon = alt && row.altIconId ? row.altIconId : row.iconId;
     for (size_t i = 0; i < c->bytes; i += layout->graceStride) {
         uint8_t *e = c->graces + i;
-        if (u32(e + 0x238) != id) continue;
+        if (read_u32(e + 0x238) != id) continue;
         unsigned offset = e[layout->graceNormalOffset] ? 0x248 : 0x288;
         if (alt) offset += 0x80;
         if (offset + 4 <= layout->graceStride) {
-            unsigned live = u32(e + offset);
+            unsigned live = read_u32(e + offset);
             if (live) icon = live;
         }
         break;
@@ -250,11 +228,11 @@ static void collect(snapshot *s) {
         c.n++;
     }
     uintptr_t start = ptr(view + 0x2e8), end = ptr(view + 0x2f0);
-    if (l->graceStride && start && end > start) {
+    if (l->graceStride >= 0x23c && l->graceStride <= 4096 && l->graceNormalOffset < l->graceStride && start && end > start) {
         size_t bytes = end - start;
         if (bytes < (size_t)2000 * l->graceStride && !(bytes % l->graceStride)) {
             c.graces = malloc(bytes);
-            if (c.graces && read_at(start, c.graces, bytes)) c.bytes = bytes;
+            if (c.graces && copy_at(start, c.graces, bytes)) c.bytes = bytes;
         }
     }
     api->rows(141, common, &c);

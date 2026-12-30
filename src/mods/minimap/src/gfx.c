@@ -21,7 +21,7 @@ static const uint8_t *take(reader *r, size_t n) {
 static unsigned get(reader *r, unsigned n) {
     const uint8_t *p = take(r, n);
     if (!p) return 0;
-    return n == 4 ? u32(p) : n == 2 ? u16(p) : *p;
+    return n == 4 ? read_u32(p) : n == 2 ? u16(p) : *p;
 }
 static unsigned bits(reader *r, unsigned n) {
     unsigned v = 0;
@@ -160,6 +160,7 @@ static bool layout_tag(void *ctx, const wchar_t *tag, er_bytes b) {
     return true;
 }
 static bool layout(void *ctx, const wchar_t *name, er_bytes b) {
+    ((movie *)ctx)->atlas = UINT_MAX;
     return fields(b, layout_tag, ctx);
 }
 static bool place(reader *r, unsigned code, display *d) {
@@ -185,7 +186,7 @@ static bool place(reader *r, unsigned code, display *d) {
     }
     placement *p = d->items + i;
     if (!(flags & 1)) *p = (placement){.depth = depth, .m = identity, .scale = {1, 1, 1, 1}};
-    if (extra & 8) text(r);
+    if ((extra & 8) || ((extra & 16) && (flags & 2))) text(r);
     if (flags & 2) p->id = get(r, 2);
     if (flags & 4) p->m = read_matrix(r);
     if (flags & 8) {
@@ -210,7 +211,7 @@ static bool timeline(movie *m, reader r, unsigned id, unsigned frames, unsigned 
     character *ch = m->chars + id;
     if (depth > 32 || frames > 4096 || ch->frames || ch->image || m->placements + frames > 262144) return false;
     m->placements += frames;
-    ch->frames = calloc(frames + 1, sizeof(display));
+    ch->frames = calloc(frames ? frames : 1, sizeof(display));
     if (!ch->frames) return false;
     display d = {0};
     bool ok = false;
@@ -272,25 +273,26 @@ static placement *named(movie *m, unsigned id, const char *path) {
     }
     return NULL;
 }
-static void flatten(movie *m, sprite **out, placement a, unsigned frame, unsigned depth, unsigned *budget) {
-    if (depth > 32 || !*budget) return;
+static sprite **flatten(movie *m, sprite **out, placement a, unsigned frame, unsigned depth, unsigned *budget) {
+    if (depth > 32 || !*budget) return out;
     --*budget;
     character *ch = &m->chars[a.id];
     if (ch->image) {
         for (unsigned i = 0; i < m->count; i++)
             if (!strcmp(m->regions[i].name, ch->image)) {
                 sprite *s = malloc(sizeof *s);
-                if (!s) return;
+                if (!s) {
+                    *budget = 0;
+                    return out;
+                }
                 *s = m->regions[i].s;
                 s->m = a.m;
                 for (unsigned j = 0; j < 4; j++) {
                     s->transform[j] = a.scale[j];
                     s->transform[4 + j] = a.add[j] / 255.f;
                 }
-                while (*out)
-                    out = &(*out)->next;
                 *out = s;
-                return;
+                return &s->next;
             }
     } else if (frame < ch->n) {
         display d = ch->frames[frame];
@@ -302,9 +304,10 @@ static void flatten(movie *m, sprite **out, placement a, unsigned frame, unsigne
                 p.add[j] = a.add[j] + a.scale[j] * p.add[j];
                 p.scale[j] *= a.scale[j];
             }
-            flatten(m, out, p, 0, depth + 1, budget);
+            out = flatten(m, out, p, 0, depth + 1, budget);
         }
     }
+    return out;
 }
 static bool resolve(movie *m) {
     catalog *c = m->cat;
@@ -342,7 +345,7 @@ static bool resolve(movie *m) {
         char *image = m->chars[i].image;
         if (!image) continue;
         unsigned key = !strcmp(image, "MENU_MAP_Host") ? HOST : !strcmp(image, "MENU_MAP_Bearing") ? BEARING : 0;
-        if (!key) continue;
+        if (!key || c->icons[key]) continue;
         a.id = i;
         a.m = identity;
         flatten(m, &c->icons[key], a, 0, 0, &budget);
@@ -388,7 +391,7 @@ bool parse_icons(catalog *c, er_bytes gfx, er_bytes layouts) {
     if (!c) return false;
     *c = (catalog){0};
     if (!gfx.data || gfx.size < 12 || memcmp(gfx.data, "GFX\x0b", 4)) return false;
-    size_t n = u32(gfx.data + 4);
+    size_t n = read_u32(gfx.data + 4);
     if (n > gfx.size || n < 12) return false;
     reader r = {gfx.data + 8, n - 8};
     unsigned width = bits(&r, 5);

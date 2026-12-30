@@ -51,16 +51,13 @@ void draw_clients(er_layer layer, float w, float h) {
     }
     ReleaseSRWLockShared(&clients_lock);
 }
-bool uses_layer(er_layer layer) {
-    bool found = false;
+unsigned draw_layers(void) {
+    unsigned layers = 0;
     AcquireSRWLockShared(&clients_lock);
     for (subscription *n = clients; n; n = n->next)
-        if (n->client.draw && n->client.layer == layer) {
-            found = true;
-            break;
-        }
+        if (n->client.draw) layers |= 1u << n->client.layer;
     ReleaseSRWLockShared(&clients_lock);
-    return found;
+    return layers;
 }
 static const ERGameLayout *layout(void) {
     return &game.layout;
@@ -111,12 +108,13 @@ static DWORD WINAPI run(void *module) {
         for (subscription *n = clients; n; n = n->next)
             if (n->client.update) n->client.update(n->client.user);
         ReleaseSRWLockShared(&clients_lock);
-        pump_files();
+        pump_files(false);
         ULONGLONG ms = GetTickCount64() - start;
         Sleep(ms >= 16 ? 1 : 16 - (DWORD)ms);
     }
     stop_hooks();
     stop_renderer();
+    pump_files(true);
     report("Overlay stopped");
     return 0;
 }

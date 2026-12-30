@@ -1,7 +1,7 @@
 #include "map.h"
 #include <ctype.h>
 #include <stdarg.h>
-#include <er_overlay/keys.h>
+#include <er_overlay/detail/ini.h>
 settings cfg;
 static FILE *log_file;
 void diagnostic(const char *fmt, ...) {
@@ -11,14 +11,6 @@ void diagnostic(const char *fmt, ...) {
     vfprintf(log_file, fmt, args);
     va_end(args);
     fflush(log_file);
-}
-static char *trim(char *v) {
-    while (isspace((unsigned char)*v))
-        v++;
-    size_t n = strlen(v);
-    while (n && isspace((unsigned char)v[n - 1]))
-        v[--n] = 0;
-    return v;
 }
 #define IS(a, b) (!_stricmp(a, b))
 static bool yes(const char *v, bool def) {
@@ -30,7 +22,7 @@ static bool measure(char *v, margin *out, bool pixels) {
     char *end;
     float f = strtof(v, &end);
     if (v == end || !isfinite(f)) return false;
-    end = trim(end);
+    end = er_overlay_trim_(end);
     bool percent = !strcmp(end, "%");
     if (*end && !percent && !(pixels && IS(end, "px"))) return false;
     *out = (margin){percent ? f * .01f : f, percent, true};
@@ -81,34 +73,9 @@ void read_config(FILE *fp) {
     cfg = (settings){'M', 'M', 'N', 'N', true, true, true, true, false, false, 0x64ffffff, 1.5f};
     preset candidates[64];
     unsigned count = 0;
-    char order[4096] = "", section[128] = "", line[4096];
-    bool first = true;
-    while (fp && fgets(line, sizeof line, fp)) {
-        size_t len = strlen(line);
-        if (len == sizeof line - 1 && line[len - 1] != '\n') {
-            int ch;
-            while ((ch = fgetc(fp)) != EOF && ch != '\n')
-                ;
-        }
-        char *k = line;
-        if (first && !strncmp(k, "\xef\xbb\xbf", 3)) k += 3;
-        first = false;
-        k = trim(k);
-        if (!*k || *k == '#' || *k == ';') continue;
-        if (*k == '[') {
-            char *end = strchr(k, ']');
-            section[0] = 0;
-            if (end) {
-                *end = 0;
-                snprintf(section, sizeof section, "%s", trim(k + 1));
-            }
-            continue;
-        }
-        char *v = strchr(k, '=');
-        if (!v) continue;
-        *v++ = 0;
-        k = trim(k);
-        v = trim(v);
+    overlay_ini ini = {0};
+    char order[sizeof ini.line] = "", *section = ini.section, *k, *v;
+    while (next_option(fp, &ini, &k, &v)) {
         if (IS(section, "controls")) {
             if (IS(k, "toggle")) cfg.toggle = er_overlay_chord(v);
             if (IS(k, "cycle")) cfg.cycle = er_overlay_chord(v);
@@ -153,8 +120,10 @@ void read_config(FILE *fp) {
     if (!*order) strcpy(order, "compact,large");
     char *ctx = NULL;
     for (char *s = strtok_s(order, ",", &ctx); s; s = strtok_s(NULL, ",", &ctx)) {
+        s = er_overlay_trim_(s);
+        if (!*s) continue;
         for (unsigned i = 0; i < count; i++)
-            if (!strcmp(trim(s), candidates[i].name) && *candidates[i].name) {
+            if (!strcmp(s, candidates[i].name)) {
                 cfg.list[cfg.count++] = candidates[i];
                 candidates[i].name[0] = 0;
                 break;

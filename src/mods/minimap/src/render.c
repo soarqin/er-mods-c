@@ -108,28 +108,29 @@ static void content(const preset *p, er_box box, const snapshot *s, const catalo
 void draw_map(void *unused, float w, float h) {
     static bool show = true;
     static unsigned index;
-    if (!api->visible()) {
-        prepare();
-        finish();
-        return;
-    }
-    if (cfg.toggle != cfg.cycle && api->key(cfg.toggle, true)) show = !show;
-    if (show && api->key(cfg.cycle, true)) index = (index + 1) % cfg.count;
-    const preset *p = &cfg.list[index];
     const catalog *c = prepare();
-    if (!show || p->zoom < .0001f) {
-        finish();
-        return;
-    }
-    if (api->key(cfg.graces, true)) cfg.grace = !cfg.grace;
-    if (api->key(cfg.landmarks, true)) cfg.landmark = !cfg.landmark;
+    bool toggle = cfg.toggle != cfg.cycle && api->key(cfg.toggle, true);
+    bool cycle = api->key(cfg.cycle, true);
+    bool graces = api->key(cfg.graces, true);
+    bool landmarks = api->key(cfg.landmarks, true);
+    if (!api->visible()) goto done;
+    if (toggle) show = !show;
+    if (!show) goto done;
+    if (cycle) index = (index + 1) % cfg.count;
+    const preset *p = &cfg.list[index];
+    if (!p->zoom) goto done;
+    if (graces) cfg.grace = !cfg.grace;
+    if (landmarks) cfg.landmark = !cfg.landmark;
     er_box box = position(p, w, h);
     AcquireSRWLockShared(&snapshot_lock);
     if (current.valid && api->begin_panel(box)) {
-        if (p->alpha > 0) content(p, box, &current, c);
+        if (p->alpha > 0) {
+            content(p, box, &current, c);
+            if (!c || !terrain_ready()) api->text(L"Loading map...", box.w * .5f, 24, 0, UINT_MAX);
+        }
         api->end_panel(p->alpha, cfg.color, cfg.border);
-        if (!c || !terrain_ready()) api->text(L"Loading map...", box.x + box.w * .5f, box.y + 24, 0, UINT_MAX);
     }
     ReleaseSRWLockShared(&snapshot_lock);
+done:
     finish();
 }

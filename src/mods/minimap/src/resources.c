@@ -57,7 +57,7 @@ static bool mask_file(void *ctx, const wchar_t *name, er_bytes b) {
 }
 static bool directory(er_bytes index, er_bytes mask) {
     if (!index.data || !mask.data || index.size < 64) return false;
-    unsigned count = u32(index.data + 12);
+    unsigned count = read_u32(index.data + 12);
     if (!count || count > 65536) return false;
     free(keys);
     keys = calloc(count, sizeof *keys);
@@ -122,7 +122,7 @@ void update_resources(void) {
             int status = api->poll(files[4], i, &b);
             if (!status) return;
             if (status < 0 || b.size < 128 || memcmp(b.data, "DDS ", 4)) continue;
-            atlas[i] = (image){b, NULL, u32(b.data + 16), u32(b.data + 12)};
+            atlas[i] = (image){b, NULL, read_u32(b.data + 16), read_u32(b.data + 12)};
             loaded++;
         }
         if (loaded)
@@ -194,7 +194,6 @@ typedef struct {
     er_file *file;
     er_texture *texture;
     size_t bytes;
-    bool used;
 } tile;
 static tile tiles[TILE_COUNT];
 static unsigned pending, uploads;
@@ -210,8 +209,9 @@ static void discard(tile *t) {
     *t = (tile){0};
 }
 const catalog *prepare(void) {
-    if (device != api->generation()) {
-        device = api->generation();
+    uint64_t generation = api->generation();
+    if (device != generation) {
+        device = generation;
         for (unsigned i = 0; i < TILE_COUNT; i++) {
             tiles[i].texture = NULL;
             discard(&tiles[i]);
@@ -229,16 +229,16 @@ const catalog *prepare(void) {
     return InterlockedCompareExchange(&icons_ready, 0, 0) ? &icons : NULL;
 }
 static er_bytes tile_dds(er_bytes b) {
-    if (!b.data || b.size < 36 || memcmp(b.data, "TPF\0", 4) || u32(b.data + 8) != 1 || b.data[12] || b.data[13] != 3)
+    if (!b.data || b.size < 36 || memcmp(b.data, "TPF\0", 4) || read_u32(b.data + 8) != 1 || b.data[12] || b.data[13] != 3)
         return (er_bytes){0};
     unsigned i = b.data[15] & 1 ? 48 : 16;
-    if (b.size < i + 20) return (er_bytes){0};
-    size_t offset = u32(b.data + i), size = u32(b.data + i + 4);
-    if (size > (32u << 20) || offset + size > b.size) return (er_bytes){0};
+    if (b.size < i + 20 || b.data[i + 9]) return (er_bytes){0};
+    size_t offset = read_u32(b.data + i), size = read_u32(b.data + i + 4);
+    if (offset < i + 20 || size < 128 || size > (32u << 20) || offset + size > b.size) return (er_bytes){0};
     return (er_bytes){b.data + offset, size};
 }
 void draw_tile(int map, int x, int y, uint32_t mask, er_quad q) {
-    if ((unsigned)map >= 3 || (unsigned)x >= GRID || (unsigned)y >= GRID || !InterlockedCompareExchange(&tiles_ready, 0, 0))
+    if ((unsigned)map >= 3 || (unsigned)x >= GRID || (unsigned)y >= GRID || !terrain_ready())
         return;
     mask_entry entry = masks[map][x][y];
     if (!entry.exists) return;
@@ -248,7 +248,7 @@ void draw_tile(int map, int x, int y, uint32_t mask, er_quad q) {
     tile *t = NULL, *oldest = NULL;
     for (unsigned i = 0; i < TILE_COUNT; i++) {
         tile *v = tiles + i;
-        if (v->used && v->key == key) {
+        if (v->frame && v->key == key) {
             t = v;
             break;
         }
@@ -258,7 +258,6 @@ void draw_tile(int map, int x, int y, uint32_t mask, er_quad q) {
         if (!oldest || pending >= 8) return;
         t = oldest;
         discard(t);
-        t->used = true;
         t->key = key;
     }
     t->frame = tick;
@@ -316,7 +315,7 @@ void finish(void) {
     }
     for (unsigned i = 0; i < TILE_COUNT; i++) {
         tile *t = &tiles[i];
-        if (t->used && t->frame != tick && (t->file || now - t->touched >= 10000 || resident > (64u << 20))) discard(t);
+        if (t->frame && t->frame != tick && (t->file || now - t->touched >= 10000 || resident > (64u << 20))) discard(t);
     }
 }
 static void sprite_quad(er_texture *texture, er_quad q, matrix m, unsigned w, unsigned h, float x, float y, float size,

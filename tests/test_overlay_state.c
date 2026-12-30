@@ -82,6 +82,7 @@ int main(void) {
     CHECK(flag(5001));
     uint8_t repo[7000] = {0}, entry[144] = {0}, cap[144] = {0}, storage[256] = {0};
     link_ptr(globals + 32, repo);
+    put(repo + 0x80 + 88 * 72, 1);
     link_ptr(repo + 0x88 + 88 * 72, entry);
     link_ptr(entry + 128, cap);
     uint8_t *t = storage + 16;
@@ -101,6 +102,12 @@ int main(void) {
     ERMapState state;
     CHECK(map_state(&state, NULL) && !state.underground && state.deathValid && state.deathMapId == 10);
     CHECK(state.activeMasks[0] == 2 && state.activeMasks[1] == 4 && state.activeMasks[2] == 0x80000000);
+    put(repo + 0x80 + 88 * 72, 0);
+    CHECK(!map_state(&state, NULL));
+    put(repo + 0x80 + 88 * 72, 1);
+    put(t + 52, 128);
+    CHECK(!map_state(&state, NULL));
+    put(t + 52, 96);
     globals[40] = 1;
     CHECK(map_state(&state, NULL) && state.activeMasks[0] == UINT32_MAX);
     globals[40] = 0;

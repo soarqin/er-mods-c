@@ -6,24 +6,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <er_overlay/detail/read.h>
 #include "scan.h"
 extern GameBindings game;
 extern Addresses scene;
 extern uintptr_t base;
-static inline uint32_t read_u32(const void *p) {
-    uint32_t v;
-    memcpy(&v, p, 4);
-    return v;
-}
-static inline bool copy_at(uintptr_t a, void *p, size_t n) {
-    SIZE_T got = 0;
-    return a && ReadProcessMemory(GetCurrentProcess(), (void *)a, p, n, &got) && got == n;
-}
-#define READ(a, v) copy_at(a, &(v), sizeof(v))
-static inline uintptr_t ptr(uintptr_t a) {
-    uintptr_t p = 0;
-    return READ(a, p) ? p : 0;
-}
 bool visible(void);
 bool map_state(ERMapState *, float *);
 bool flag(uint32_t);
@@ -31,9 +18,9 @@ bool rows(uint32_t, er_row_fn, void *);
 er_file *request(const wchar_t *, bool, const wchar_t *const *, size_t);
 int poll(er_file *, size_t, er_bytes *);
 void release_file(er_file *);
-void pump_files(void);
+void pump_files(bool stopping);
 void draw_clients(er_layer, float, float);
-bool uses_layer(er_layer);
+unsigned draw_layers(void);
 bool install_hooks(void);
 uint64_t generation(void);
 er_texture *dds(er_bytes);

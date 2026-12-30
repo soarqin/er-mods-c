@@ -31,24 +31,23 @@ static bool type_matches(uintptr_t menu, const char *type, bool *matches, bool p
     *matches = !memcmp(name, type, n);
     return true;
 }
-static bool readMapContext(uintptr_t menuGlobal, uintptr_t gameDataGlobal, ERGameLayout layout, MapContext *context) {
-    *context = (MapContext){0};
-    uint16_t screen = 1;
-    bool menuRead = READ(menuGlobal, context->menu) && context->menu &&
-                    READ(context->menu + layout.menuOwnerOffset, context->owner) && context->owner &&
-                    READ(context->owner + layout.ownerViewOffset, context->view);
-    bool playerRead =
-        READ(gameDataGlobal, context->gameData) && context->gameData && READ(context->gameData + 0x58, context->player);
-    if (!context->menu || !READ(context->menu + layout.screenStateOffset, screen) || screen) context->player = 0;
-    return menuRead && playerRead && context->view && context->player;
+static bool readMapContext(MapContext *ctx) {
+    *ctx = (MapContext){0};
+    if (!game.menu || !game.gameData) return false;
+    const ERGameLayout *l = &game.layout;
+    ctx->menu = ptr(base + game.menu);
+    ctx->gameData = ptr(base + game.gameData);
+    uint16_t screen;
+    if (!ctx->menu || !ctx->gameData || !READ(ctx->menu + l->screenStateOffset, screen) || screen) return false;
+    ctx->owner = ptr(ctx->menu + l->menuOwnerOffset);
+    ctx->view = ctx->owner ? ptr(ctx->owner + l->ownerViewOffset) : 0;
+    ctx->player = ptr(ctx->gameData + 0x58);
+    return ctx->view && ctx->player;
 }
-static bool mapContextUnchanged(const MapContext *context, ERGameLayout layout) {
-    uintptr_t owner = 0, view = 0, player = 0;
-    uint16_t screen = 1;
-    return context->menu && context->owner && context->gameData && READ(context->menu + layout.menuOwnerOffset, owner) &&
-           owner == context->owner && READ(owner + layout.ownerViewOffset, view) && view == context->view &&
-           READ(context->gameData + 0x58, player) && player == context->player &&
-           READ(context->menu + layout.screenStateOffset, screen) && !screen;
+static bool mapContextUnchanged(const MapContext *ctx) {
+    MapContext after;
+    return readMapContext(&after) && ctx->menu == after.menu && ctx->owner == after.owner && ctx->view == after.view &&
+           ctx->gameData == after.gameData && ctx->player == after.player;
 }
 
 static bool readWorldMapView(uintptr_t view, ERMapState *state) {
@@ -75,30 +74,20 @@ static bool readWorldMapView(uintptr_t view, ERMapState *state) {
 }
 
 bool visible(void) {
-    if (!game.menu) return false;
-    uintptr_t menuGlobal = base + game.menu, gameDataGlobal = base + game.gameData;
+    MapContext ctx;
+    if (!readMapContext(&ctx)) return false;
+    uintptr_t menu = ctx.menu;
     ERGameLayout layout = game.layout;
-    uintptr_t menu = 0, gameData = 0, player = 0, owner = 0, view = 0;
-    if (!READ(menuGlobal, menu)) return false;
-    if (!menu) return false; // Menu system has not finished booting.
     bool matches = false;
     if (!type_matches(menu, ".?AVCSMenuManImp@CS@@", &matches, true) || !matches ||
         !type_matches(menu + layout.menuInfoOffset, ".?AVLoadingScreenData@CS@@", &matches, true) || !matches)
         return false;
-    uint16_t loading = 0;
     uint8_t loadingMenu = 0, nowLoading = 0, worldMap = 0;
     // Menu-control bytes follow the menu owner by 0x10. Native constructors
     // identify LoadingScreen=6, NowLoading=21 and WorldMapDialog=61.
     uintptr_t controls = menu + layout.menuOwnerOffset + 0x10;
-    if (!READ(menu + layout.screenStateOffset, loading) || !READ(controls + 6, loadingMenu) ||
-        !READ(controls + 21, nowLoading) || !READ(controls + 61, worldMap))
-        return false;
-    if (!READ(gameDataGlobal, gameData) || (gameData && !READ(gameData + 0x58, player))) return false;
-    if (loading || ((loadingMenu | nowLoading | worldMap) & 1) || !gameData || !player) return false;
-    // Loading flags begin at zero and character data can exist before the
-    // startup black/logo screens finish. Do not infer "visible" until the
-    // UI owner and its view have been published.
-    if (!READ(menu + layout.menuOwnerOffset, owner) || !owner || !READ(owner + layout.ownerViewOffset, view) || !view)
+    if (!READ(controls + 6, loadingMenu) || !READ(controls + 21, nowLoading) || !READ(controls + 61, worldMap) ||
+        ((loadingMenu | nowLoading | worldMap) & 1))
         return false;
     // CSMenuMan's inline root stack ends immediately before menuOwner.
     // Its update dispatches directly to LogoMenu while logos are active.
@@ -114,53 +103,28 @@ bool visible(void) {
         if (!root || !type_matches(root, ".?AVLogoMenu@@", &matches, false) || matches) return false;
     }
     // Publishing/replacing the UI can race these independent reads.
-    uintptr_t current = 0;
-    if (!READ(menuGlobal, current) || current != menu || !READ(gameDataGlobal, current) || current != gameData ||
-        !READ(gameData + 0x58, current) || current != player || !READ(menu + layout.menuOwnerOffset, current) ||
-        current != owner || !READ(owner + layout.ownerViewOffset, current) || current != view)
-        return false;
-    return true;
+    return mapContextUnchanged(&ctx);
 }
 static bool categoryStorage(uintptr_t manager, uint32_t category, uintptr_t *result) {
     *result = 0;
-    uintptr_t sentinel = 0, node = 0;
-    if (!READ(manager + 0x38, sentinel) || !sentinel || !READ(sentinel + 8, node)) return false;
-    uintptr_t candidate = sentinel;
-    bool terminal = false;
-    for (unsigned depth = 0; depth < 64; ++depth) {
-        uint8_t nil = 0;
-        uint32_t key;
-        if (!node || !READ(node + 0x19, nil)) return false;
-        if (nil) {
-            terminal = true;
-            break;
-        }
-        if (!READ(node + 0x20, key)) return false;
-        if (key >= category) {
-            candidate = node;
-            if (!READ(node, node)) return false;
-        } else if (!READ(node + 0x10, node))
-            return false;
-    }
-    if (!terminal) return false;
-    if (candidate == sentinel) return true;
-    uint32_t key = 0, type = 0;
-    if (!READ(candidate + 0x20, key)) return false;
-    if (key != category) return true;
-    if (!READ(candidate + 0x28, type)) return false;
+    uintptr_t node;
+    if (!find_map_node(ptr(manager + 0x38), 0x20, category, &node)) return false;
+    if (!node) return true;
+    uint32_t type;
+    if (!READ(node + 0x28, type)) return false;
     // RVA 0x5FA250: type 1 is an index into the packed allocation; type 2
     // is a direct pointer. Other types have no readable flag storage.
     if (type == 1) {
         uint32_t stride = 0, index = 0;
         uintptr_t flags = 0;
-        if (!READ(manager + 0x20, stride) || !stride || !READ(candidate + 0x30, index) || !READ(manager + 0x28, flags) ||
+        if (!READ(manager + 0x20, stride) || !stride || !READ(node + 0x30, index) || !READ(manager + 0x28, flags) ||
             !flags)
             return false;
         uint64_t offset = (uint64_t)stride * index;
         if (offset > UINT32_MAX || offset > UINTPTR_MAX - flags) return false;
         *result = flags + offset;
     } else if (type == 2) {
-        if (!READ(candidate + 0x30, *result)) return false;
+        if (!READ(node + 0x30, *result)) return false;
     } else
         return true;
     return *result != 0;
@@ -176,7 +140,11 @@ static bool readStorageBit(uintptr_t address, uint32_t remainder, bool *value) {
 static uintptr_t table(unsigned group) {
     if (!game.repository || group >= game.layout.repositoryGroups) return 0;
     uintptr_t repo = ptr(base + game.repository);
-    uintptr_t entry = repo ? ptr(repo + 0x88 + (size_t)group * 72) : 0;
+    if (!repo) return 0;
+    uintptr_t slot = repo + 0x80 + (size_t)group * 72;
+    uint32_t count;
+    if (!READ(slot, count) || !count) return 0;
+    uintptr_t entry = ptr(slot + 8);
     uintptr_t cap = entry ? ptr(entry + 0x80) : 0;
     return cap ? ptr(cap + 0x80) : 0;
 }
@@ -199,7 +167,7 @@ bool rows(uint32_t group, er_row_fn callback, void *user) {
     uint8_t *p = malloc(size);
     uint32_t *bounds = malloc((2 * n + 2) * 4);
     bool ok = false;
-    if (!p || !bounds || !copy_at(t, p, size)) goto done;
+    if (!p || !bounds || !copy_at(t, p, size) || memcmp(p, hdr, sizeof hdr) || table(group) != t) goto done;
     unsigned k = 0;
     if (size > end) bounds[k++] = size;
     if (read_u32(hdr) >= end && read_u32(hdr) <= (64u << 20)) bounds[k++] = read_u32(hdr);
@@ -209,7 +177,7 @@ bool rows(uint32_t group, er_row_fn callback, void *user) {
             uint32_t off = read_u32(e + j * stride / 3);
             if (wide && read_u32(e + j * 8 + 4)) goto done;
             if (!off && j == 2) continue;
-            if (off < end || off > (64u << 20)) goto done;
+            if (off < end || off > (64u << 20) || (size > end && (off > size || (j == 1 && off == size)))) goto done;
             bounds[k++] = off;
         }
     }
@@ -224,17 +192,22 @@ bool rows(uint32_t group, er_row_fn callback, void *user) {
             else
                 hi = mid;
         }
-        if (lo >= k) continue;
+        if (lo >= k) goto done;
         unsigned bytes = bounds[lo] - off;
         if (bounds[lo] <= size)
             callback(user, read_u32(e), p + off, bytes);
-        else if (size == end && bytes <= 65536) {
+        else {
+            if (size != end || bytes > 65536) goto done;
             uint8_t *tmp = malloc(bytes);
-            if (tmp && copy_at(t + off, tmp, bytes)) callback(user, read_u32(e), tmp, bytes);
+            if (!tmp || !copy_at(t + off, tmp, bytes)) {
+                free(tmp);
+                goto done;
+            }
+            callback(user, read_u32(e), tmp, bytes);
             free(tmp);
         }
     }
-    ok = true;
+    ok = size != end || table(group) == t;
 done:
     free(p);
     free(bounds);
@@ -273,9 +246,12 @@ static bool event(uint32_t id, bool *v) {
     return !slot->address || readStorageBit(slot->address, id % divisor, v);
 }
 bool flag(uint32_t id) {
-    if (!game.eventFlags) return false;
+    if (!id || id == UINT32_MAX || !game.eventFlags) return false;
     uintptr_t cur = ptr(base + game.eventFlags);
-    if (!cur) return false;
+    if (!cur) {
+        flags = 0;
+        return false;
+    }
     if ((cur != flags || GetTickCount64() >= flags_refresh) && !reset_flags(cur)) return false;
     bool v;
     return event(id, &v) && v;
@@ -298,9 +274,9 @@ bool map_state(ERMapState *s, float *angle) {
     static uint8_t reveal;
     static progress p;
     MapContext ctx;
-    if (!s || !game.menu) return false;
+    if (!s || !game.menu || !game.eventFlags || !game.reveal) return false;
     *s = (ERMapState){0};
-    bool ok = readMapContext(base + game.menu, base + game.gameData, game.layout, &ctx);
+    bool ok = readMapContext(&ctx);
     uintptr_t manager = ptr(base + game.eventFlags), t = table(88);
     uint8_t r;
     if (ctx.view != view || ctx.player != player || manager != prior_manager || pieces != t) {
@@ -334,5 +310,5 @@ bool map_state(ERMapState *s, float *angle) {
         float yaw[3];
         *angle = cam && READ(cam + 0x10, yaw) && isfinite(yaw[0]) && isfinite(yaw[2]) ? atan2f(yaw[2], yaw[0]) : 0;
     }
-    return mapContextUnchanged(&ctx, game.layout);
+    return mapContextUnchanged(&ctx) && ptr(base + game.eventFlags) == manager && table(88) == t;
 }

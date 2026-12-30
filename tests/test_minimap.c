@@ -30,10 +30,12 @@ int main(int argc, char **argv) {
     fputs("\xef\xbb\xbf  [controls]\ntoggle= CTRL + M \ncycle=F2\n[presets]\norder=a,b,a,missing\n[Preset.a]\nwidth=50%\nheight=0.8\nrotate="
           "true\nmargin_left=-5%\nmargin_bottom=24px\n[preset.b]\nzoom=0\n",
           fp);
+    fprintf(fp, "zoom=1%4100sbad\n[controls]\ntoggle_landmarks=CTRL++\n", "");
     rewind(fp);
     read_config(fp);
     fclose(fp);
     CHECK(cfg.count == 2 && cfg.toggle == ((MOD_CONTROL << 8) | 'M') && cfg.cycle == VK_F2);
+    CHECK(!cfg.list[1].zoom && cfg.landmarks == ((MOD_CONTROL << 8) | VK_OEM_PLUS));
     b = position(cfg.list, 1000, 1200);
     CHECK(b.w == 500 && b.h == 500 && fabsf(b.x + 50) < .001f && b.y == 676);
     catalog c;

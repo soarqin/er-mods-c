@@ -50,10 +50,14 @@ uint64_t generation(void) {
     return epoch;
 }
 
-static void destroy_renderer(void) {
-    if (r.fence && r.seq && ID3D12Fence_GetCompletedValue(r.fence) < r.seq &&
-        (!r.broken || SUCCEEDED(CALL(r.queue, Signal, r.fence, r.seq))))
-        ID3D12Fence_SetEventOnCompletion(r.fence, r.seq, NULL);
+static bool destroy_renderer(void) {
+    if (r.fence && ID3D12Fence_GetCompletedValue(r.fence) < r.seq) {
+        // A failed queue signal leaves submitted work without a completion point.
+        if ((r.broken && FAILED(CALL(r.queue, Signal, r.fence, r.seq))) ||
+            FAILED(ID3D12Fence_SetEventOnCompletion(r.fence, r.seq, NULL))) {
+            if (SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(r.device))) return false;
+        }
+    }
     for (int i = 0; i < SLOTS; i++) {
         DROP(r.textures[i].resource);
         DROP(r.textures[i].staging);
@@ -71,6 +75,7 @@ static void destroy_renderer(void) {
     DROP(r.queue);
     DROP(r.device);
     memset(&r, 0, sizeof r);
+    return true;
 }
 static bool pipelines(void) {
     D3D12_DESCRIPTOR_RANGE range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1};
@@ -273,7 +278,8 @@ er_texture *dds(er_bytes b) {
     return make_texture(w, h, fmt, b.data + off, pitch, rows);
 }
 static bool valid_texture(const er_texture *t) {
-    return t >= r.textures + 1 && t < r.textures + SLOTS;
+    uintptr_t offset = (uintptr_t)t - (uintptr_t)r.textures;
+    return offset >= sizeof *t && offset < sizeof r.textures && !(offset % sizeof *t) && t->resource && !t->retired;
 }
 void retire(er_texture *t) {
     if (valid_texture(t)) t->retired = true;
@@ -290,7 +296,9 @@ static void bind(D3D12_CPU_DESCRIPTOR_HANDLE target, float w, float h, bool pane
     CALL(r.list, OMSetRenderTargets, 1, &target, FALSE, NULL);
 }
 static void emit(const er_quad *q, er_texture *t, unsigned mode, float alpha) {
-    if (!q || (t && (!valid_texture(t) || t->retired || !t->resource))) return;
+    if (!q || (t && !valid_texture(t)) || !isfinite(q->x) || !isfinite(q->y) || !isfinite(q->ax) || !isfinite(q->ay) ||
+        !isfinite(q->bx) || !isfinite(q->by))
+        return;
     if (t) t->last = r.seq + 1;
     uint32_t c = q->color;
     struct {
@@ -362,19 +370,13 @@ void end_panel(float opacity, uint32_t color, float stroke) {
     bind(r.target, r.screen.Width, r.screen.Height, false);
     er_box b = r.box;
     er_quad q = {b.x, b.y, b.w, 0, 0, b.h, 0, 0, 1, 1, UINT32_MAX, b.radius};
-    if (stroke > 0 && color >> 24 && r.layer == ER_BELOW_UI) {
-        q.color = color;
-        q.stroke = stroke;
-        quad(&q, NULL);
-        q.color = UINT32_MAX;
-        q.stroke = 0;
-    }
+    bool border = stroke > 0 && isfinite(stroke) && (color >> 24);
+    er_quad edge = q;
+    edge.color = color;
+    edge.stroke = stroke;
+    if (border && r.layer == ER_BELOW_UI) quad(&edge, NULL);
     emit(&q, r.surface, 2, opacity);
-    if (stroke > 0 && color >> 24 && r.layer == ER_ABOVE_UI) {
-        q.color = color;
-        q.stroke = stroke;
-        quad(&q, NULL);
-    }
+    if (border && r.layer == ER_ABOVE_UI) quad(&edge, NULL);
 }
 
 // Sample only requested keys. A chord is edge-triggered even when its
@@ -415,17 +417,12 @@ bool key(unsigned chord, bool edge) {
 }
 static void frame(ID3D12Device *d, ID3D12CommandQueue *q, D3D12_VIEWPORT screen, D3D12_CPU_DESCRIPTOR_HANDLE target,
                   DXGI_FORMAT format, er_layer layer, uint64_t seq) {
-    if (r.device != d || r.queue != q) {
-        destroy_renderer();
+    if (r.device != d || r.queue != q || r.broken) {
+        if (!destroy_renderer()) return;
         if (!init(d, q)) {
             destroy_renderer();
             return;
         }
-    }
-    if (r.broken) {
-        if (SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(d)) && ID3D12Fence_GetCompletedValue(r.fence) >= r.seq)
-            destroy_renderer();
-        return;
     }
     if (r.surface && GetTickCount64() - r.surface_used > 10000) {
         retire(r.surface);
@@ -552,7 +549,7 @@ void label(const wchar_t *text, float x, float y, float height, uint32_t color) 
     static glyph_run runs[32];
     static uint64_t device;
     if (!height) height = font_size;
-    if (!text || !*text || wcslen(text) >= 128 || !(height > 0 && isfinite(height))) return;
+    if (!text || !*text || wcslen(text) >= 128 || !(height > 0 && isfinite(height)) || !(color >> 24)) return;
     if (epoch != device) {
         memset(runs, 0, sizeof runs);
         device = epoch;
@@ -573,10 +570,12 @@ void label(const wchar_t *text, float x, float y, float height, uint32_t color) 
     }
     g->used = r.seq + 1;
     float w = g->w * height / 32, h = g->h * height / 32;
-    er_quad q = {x - w * .5f + 1, y - h * .5f + 1, w, 0, 0, h, 0, 0, 1, 1, 0xe0000000};
-    quad(&q, g->tex);
-    q.x--;
-    q.y--;
-    q.color = color;
-    quad(&q, g->tex);
+    er_quad q = {x - w * .5f, y - h * .5f, w, 0, 0, h, 0, 0, 1, 1, color};
+    er_quad shadow = q;
+    shadow.x++;
+    shadow.y++;
+    shadow.color = ((color >> 24) * 224 / 255) << 24;
+    bool front_first = !r.panel && r.layer == ER_BELOW_UI;
+    quad(front_first ? &q : &shadow, g->tex);
+    quad(front_first ? &shadow : &q, g->tex);
 }

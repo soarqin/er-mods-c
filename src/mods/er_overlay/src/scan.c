@@ -140,8 +140,8 @@ static bool matches(uint32_t a, const char *p) {
     size_t n = (strlen(p) + 1) / 3;
     return a && a < length && n <= length - a && sig_scan(pe + a, n, p) == pe + a;
 }
-static uint32_t relative(uint32_t a, int off, int size) {
-    return a && a + size <= length ? rva(image_rel32(pe + a + off, text_section, 1)) : 0;
+static uint32_t relative(uint32_t a, unsigned off) {
+    return a && (size_t)a + off + 4 <= length ? rva(image_rel32(pe + a + off, text_section, 1)) : 0;
 }
 static uint32_t global_at(uint32_t a) {
     return a && a + 7 <= length ? rva(image_rel32(pe + a + 3, data_section, 1)) : 0;
@@ -174,17 +174,17 @@ static uint32_t vtable(const char *name) {
 static const char *scan_scene(Addresses *out) {
     uint32_t submit = unique(QUEUE_SUBMIT);
     if (!submit) return "draw queue submit signature is missing or ambiguous";
-    uint32_t enqueue = relative(submit + 0x3a, 1, 5);
-    if (enqueue != relative(submit + 0x57, 1, 5) || !matches(enqueue, QUEUE_CALLBACK))
+    uint32_t enqueue = relative(submit + 0x3a, 1);
+    if (enqueue != relative(submit + 0x57, 1) || !matches(enqueue, QUEUE_CALLBACK))
         return "draw queue callback contract changed";
-    uint32_t sort = relative(submit + 0x5f, 1, 5);
-    uint32_t execute = relative(submit + 0x84, 1, 5);
+    uint32_t sort = relative(submit + 0x5f, 1);
+    uint32_t execute = relative(submit + 0x84, 1);
     if (!matches(sort, QUEUE_SORT) || !matches(execute, QUEUE_EXECUTE)) return "draw queue sort/execute contract changed";
-    uint32_t consume = relative(execute + 0xd, 1, 5);
+    uint32_t consume = relative(execute + 0xd, 1);
     if (!matches(consume, QUEUE_CONSUME)) return "draw queue flush-before-callback contract changed";
-    uint32_t begin = relative(submit + 0x30, 3, 7);
+    uint32_t begin = relative(submit + 0x30, 3);
     if (!matches(begin, BEGIN_CALLBACK)) return "draw scene begin callback changed";
-    uint32_t setup = relative(begin + 0x4a, 1, 5);
+    uint32_t setup = relative(begin + 0x4a, 1);
     if (!matches(setup, SCENE_SETUP)) return "draw scene layout changed";
     uint32_t factory = unique(RTV_CREATE);
     if (!factory) return "render target view format contract changed";
@@ -196,14 +196,14 @@ static const char *scan_scene(Addresses *out) {
         found.renderPostOffset != postAgain || !found.renderPostOffset || found.renderPostOffset > 4096)
         return "native UI composition/scene target contract changed";
     uint32_t nativeEnqueue = unique(NATIVE_ENQUEUE), indexAgain = 0;
-    if (!nativeEnqueue || relative(found.composite + 0x4b0, 1, 5) != nativeEnqueue ||
+    if (!nativeEnqueue || relative(found.composite + 0x4b0, 1) != nativeEnqueue ||
         !PE_READ(nativeEnqueue + 0x23, found.queueIndexOffset) || !PE_READ(nativeEnqueue + 0x4e, indexAgain) ||
         !PE_READ(nativeEnqueue + 0x5e, found.queuesOffset) || found.queueIndexOffset != indexAgain || !found.queueIndexOffset ||
         found.queueIndexOffset > 4096 || !found.queuesOffset || found.queuesOffset > 4096)
         return "native UI composition queue layout changed";
     found.submit = submit;
     found.enqueue = enqueue;
-    found.pixelFormat = relative(factory + 0x64, 1, 5);
+    found.pixelFormat = relative(factory + 0x64, 1);
     found.renderViewVtable = vtable(".?AVCGRenderTargetView@DLCG3@@");
     found.textureVtable = vtable(".?AVCGTexture2D@DLCG3@@");
     if (!found.pixelFormat || !found.renderViewVtable || !found.textureVtable)
@@ -213,15 +213,15 @@ static const char *scan_scene(Addresses *out) {
         return "draw scene operands are truncated";
     if (compositeSwap != found.swapChainsOffset) return "native UI compositor uses a different swap-chain layout";
     // The consumer's batched flush forwards through two small engine thunks.
-    uint32_t flush = relative(consume + 0xb2, 1, 5);
+    uint32_t flush = relative(consume + 0xb2, 1);
     if (!matches(flush, "48 8B 49 ?? E9 ?? ?? ?? ??")) return "draw queue backend forwarding changed";
     uint8_t backend = 0;
     if (!PE_READ(flush + 3, backend)) return "draw queue backend operand is truncated";
-    uint32_t batch = relative(flush + 4, 1, 5);
+    uint32_t batch = relative(flush + 4, 1);
     for (int i = 0; i < 4 && batch; ++i) {
         uint8_t opcode = 0;
         if (!PE_READ(batch, opcode) || opcode != 0xe9) break;
-        batch = relative(batch, 1, 5);
+        batch = relative(batch, 1);
     }
     uint8_t queue = 0;
     if (!batch || !matches(batch + 0x3d, "48 8B 41 ?? 48 89 45 C0 41 8B D8") ||
@@ -278,7 +278,7 @@ static bool load_ranges(void) {
         range_t *p = &ranges[i];
         for (int j = 0; p && j < 16; j++) {
             uint8_t h[4];
-            if (!PE_READ(p->unwind, h)) break;
+            if (!p->unwind || !PE_READ(p->unwind, h)) break;
             if (!(h[0] & 32)) {
                 ranges[i].root = p->start;
                 break;
@@ -353,7 +353,7 @@ static bool calls(int from, int to) {
         const struct Rule *rule = &RULES[i];
         if (rule->role != from || rule->b || !matches(functions[from], rule->a)) continue;
         for (const char *p = rule->a; (p = strstr(p, "E8 ?? ?? ?? ??")) != NULL; p += 3)
-            if (!((p - rule->a) % 3) && relative(functions[from] + (uint32_t)((p - rule->a) / 3), 1, 5) == functions[to])
+            if (!((p - rule->a) % 3) && relative(functions[from] + (uint32_t)((p - rule->a) / 3), 1) == functions[to])
                 return true;
     }
     return false;
@@ -387,13 +387,13 @@ static const char *scan_game(GameBindings *out) {
         HIT(Cleanup, "48 8B 1D ?? ?? ?? ?? 48 8B D7 48 8B CB E8 ?? ?? ?? ?? 48 8B 57 28 48 8B 0B E8 ?? ?? ?? ??");
     g.allocator = global_at(HIT(AllocatorAnchor, "4C 8B 05 ?? ?? ?? ?? 4C 89 45 B7 41 8D 54 24 08 B9 B0 00 00 00"));
     if (!g.menu || !g.gameData || !g.eventFlags || !g.field || !g.manager || !g.allocator || !retire_owner ||
-        global_at(release) != retire_owner || relative(release + 25, 1, 5) != functions[Retire] ||
+        global_at(release) != retire_owner || relative(release + 25, 1) != functions[Retire] ||
         g.allocator != global_at(HIT(AllocatorAnchor, "48 8B 0D ?? ?? ?? ?? 48 89 4D 97 4C 89 6D 8F")))
         return "globals";
     uint32_t common = HIT(CommonParam, COMMON), piece = HIT(PieceParam, PIECE);
     g.repository = global_at(common);
-    uint32_t getter = common ? relative(common + 24, 1, 5) : 0;
-    if (!g.repository || !piece || g.repository != global_at(piece) || getter != relative(piece + 14, 1, 5) ||
+    uint32_t getter = common ? relative(common + 24, 1) : 0;
+    if (!g.repository || !piece || g.repository != global_at(piece) || getter != relative(piece + 14, 1) ||
         !matches(getter, "81 FA ?? ?? ?? ?? 7D 24 48 63 D2 48 8D 04 D2 44 3B 84 C1 80 00 00 00 73 13 41 8B C0 48 8D 14 D2 48 "
                          "03 D0 48 8B 84 D1 88 00 00 00 C3 33 C0 C3"))
         return "repository";
@@ -407,7 +407,7 @@ static const char *scan_game(GameBindings *out) {
     uint32_t creator = 0;
     EACH(a, "48 83 BB ?? ?? ?? ?? 00 75 ?? 4C 8B 05 ?? ?? ?? ?? 4C 89 44 24 40 BA 08 00 00 00 B9 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 "
             "89 44 24 48 48 85 C0 74 ?? 48 8B 93 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? 90 48 89 83 ?? ?? ?? ??") {
-        if (relative(a + 57, 1, 5) != functions[ViewCtor]) continue;
+        if (relative(a + 57, 1) != functions[ViewCtor]) continue;
         if (creator || value(a, 3, false) != value(a, 66, false) || value(a, 28, false) < 0x3c8) return "creation";
         creator = root(a);
         l->ownerViewOffset = value(a, 3, false);
@@ -417,7 +417,7 @@ static const char *scan_game(GameBindings *out) {
                                           "48 8B 8B ?? ?? ?? ?? 48 85 C9 74 05 E8 ?? ?? ?? ?? 48 8B 4B 08 E8 ?? ?? ?? ??"};
     for (int i = 0; i < 2; i++)
         EACH(p, owner_patterns[i]) {
-            if (relative(p + (i ? 12 : 9), 1, 5) != creator) continue;
+            if (relative(p + (i ? 12 : 9), 1) != creator) continue;
             uint32_t off = value(p, 3, !i);
             if (l->menuOwnerOffset && off != l->menuOwnerOffset) return "owner";
             l->menuOwnerOffset = off;
@@ -427,14 +427,16 @@ static const char *scan_game(GameBindings *out) {
         if (!uses_table(root(p), menu_vt)) continue;
         if (l->menuInfoOffset) return "menu";
         l->menuInfoOffset = value(p, 10, false);
-        uint32_t ctor = relative(p + 14, 1, 5);
+        uint32_t ctor = relative(p + 14, 1);
         if (!ctor) return "screen";
         uint32_t a = scan_next(ctor, ctor + 49, "66 89 41 ??");
         uint32_t b = scan_next(ctor, ctor + 49, "66 89 81 ?? ?? ?? ??");
         if (!a && !b) return "screen";
         l->screenStateOffset = l->menuInfoOffset + value(a ? a : b, 3, a != 0);
     }
-    if (!l->menuOwnerOffset || !l->menuInfoOffset || l->screenStateOffset > 4096) return "loading";
+    if (l->menuOwnerOffset < 0x38 || l->menuOwnerOffset > 0xb8 || !l->menuInfoOffset ||
+        l->screenStateOffset < l->menuInfoOffset || l->screenStateOffset > 4096)
+        return "loading";
     uint32_t stride = HAS(ViewCtor, "48 69 D7 ?? ?? ?? ?? 48 03 53 08");
     if (!stride) stride = HAS(ViewCtor, "48 69 D6 ?? ?? ?? ?? 48 03 57 08");
     l->graceStride = value(stride, 3, false);
@@ -454,7 +456,7 @@ static const char *scan_game(GameBindings *out) {
     uint32_t inc = HAS(ViewCtor, "48 81 43 10 ?? ?? ?? ??");
     if (!inc) inc = HAS(ViewCtor, "48 81 47 10 ?? ?? ?? ??");
     if (l->graceStride != value(inc, 4, false)) return "grace stride";
-    if (!g.reveal || relative(reveal + 7, 1, 5) != functions[PieceMasks]) return "map pieces";
+    if (!g.reveal || relative(reveal + 7, 1) != functions[PieceMasks]) return "map pieces";
     if (!HAS(Player, "89 47 14 C7 47 24 FF FF FF FF")) return "player raw/map";
     if (!HAS(Player, "48 89 47 28 89 4F 24") && !HAS(Player, "48 89 47 28 89 5F 24")) return "player XY";
     if (!HAS(Player, "80 7F 17 0C 0F 94 C0 88 47 30")) return "player underground";
@@ -488,8 +490,8 @@ static const char *scan_game(GameBindings *out) {
     uint32_t *maximum = image_rel32(pe + limit + 4, data_section, 4);
     if (!maximum || *maximum != 5) return "beacon capacity";
     uint32_t call = HIT(Allocate, "49 8B CF E8 ?? ?? ?? ?? 48 85 C0 75 12");
-    uint32_t factory = call ? relative(call + 3, 1, 5) : 0;
-    if (!factory || relative(factory + 0x59, 1, 5) != functions[RequestInit] ||
+    uint32_t factory = call ? relative(call + 3, 1) : 0;
+    if (!factory || relative(factory + 0x59, 1) != functions[RequestInit] ||
         !matches(
             factory,
             "40 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 40 48 89 74 24 58 48 8B F1 48 8B 3D ?? ?? ?? ?? 48 89 7C "

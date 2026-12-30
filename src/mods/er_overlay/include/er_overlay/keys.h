@@ -3,7 +3,7 @@
 #include <string.h>
 #include <ctype.h>
 
-static inline char *er_overlay_trim_key_(char *s) {
+static inline char *er_overlay_trim_(char *s) {
     while (isspace((unsigned char)*s)) s++;
     size_t n = strlen(s);
     while (n && isspace((unsigned char)s[n - 1])) s[--n] = 0;
@@ -15,7 +15,7 @@ static inline unsigned er_overlay_chord(const char *name) {
     char buffer[128];
     if (!name || strlen(name) >= sizeof buffer) return 0;
     strcpy(buffer, name);
-    char *v = er_overlay_trim_key_(buffer);
+    char *v = er_overlay_trim_(buffer);
     if (!*v) return 0;
 
     static const struct {
@@ -195,10 +195,10 @@ static inline unsigned er_overlay_chord(const char *name) {
         {"OEM_CLEAR", VK_OEM_CLEAR},
     };
     unsigned mods = 0;
-    char *plus;
-    while (v[0] && v[1] && (plus = strchr(v, '+'))) {
-        *plus = 0;
-        v = er_overlay_trim_key_(v);
+    for (;;) {
+        char *plus = v[0] && v[1] ? strchr(v, '+') : NULL;
+        if (plus) *plus = 0;
+        v = er_overlay_trim_(v);
         if (ER_KEY_IS(v, "CTRL") || ER_KEY_IS(v, "CONTROL"))
             mods |= MOD_CONTROL;
         else if (ER_KEY_IS(v, "ALT"))
@@ -207,14 +207,13 @@ static inline unsigned er_overlay_chord(const char *name) {
             mods |= MOD_SHIFT;
         else if (ER_KEY_IS(v, "WIN"))
             mods |= MOD_WIN;
-        else
+        else if (plus)
             return 0;
-        v = er_overlay_trim_key_(plus + 1);
+        else
+            break;
+        if (!plus) return mods << 8;
+        v = er_overlay_trim_(plus + 1);
     }
-    if (ER_KEY_IS(v, "CTRL") || ER_KEY_IS(v, "CONTROL")) return (mods | MOD_CONTROL) << 8;
-    if (ER_KEY_IS(v, "ALT")) return (mods | MOD_ALT) << 8;
-    if (ER_KEY_IS(v, "WIN")) return (mods | MOD_WIN) << 8;
-    if (ER_KEY_IS(v, "SHIFT")) return (mods | MOD_SHIFT) << 8;
     if (*v && !v[1] && isalnum((unsigned char)*v)) return (mods << 8) | (unsigned)toupper((unsigned char)*v);
     for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++)
         if (ER_KEY_IS(v, keys[i].name)) return (mods << 8) | keys[i].vk;

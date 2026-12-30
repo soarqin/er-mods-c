@@ -70,8 +70,9 @@ static void submit(uintptr_t sys, uintptr_t q) {
     ReleaseSRWLockExclusive(&gate);
     uint64_t seq = InterlockedIncrement64(&sequence);
     invocation low = {sys, seq, ER_BELOW_UI}, high = {sys, seq, ER_ABOVE_UI};
-    bool a = priority && uses_layer(low.layer) && enqueue(q, draw, &low, NULL, priority);
-    bool b = uses_layer(high.layer) && enqueue(q, draw, &high, NULL, UINT32_MAX - 1);
+    unsigned layers = draw_layers();
+    bool a = priority && (layers & (1u << low.layer)) && enqueue(q, draw, &low, NULL, priority);
+    bool b = ((layers & (1u << high.layer)) || (stop_key && !a)) && enqueue(q, draw, &high, NULL, UINT32_MAX - 1);
     // Verified submit sorts and consumes callbacks synchronously.
     submit_original(sys, q);
     if ((a && low.calls != 1) || (b && high.calls != 1)) InterlockedExchange(&stopped, 1);

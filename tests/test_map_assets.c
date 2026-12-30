@@ -31,22 +31,27 @@ static void container(uint8_t *p, const char *magic, const wchar_t *name, const 
     wcscpy((wchar_t *)(p + 100), name);
     strcpy((char *)p + 256, contents);
 }
-static er_file *fake_request(const wchar_t *path, bool compressed, const wchar_t *const *names, size_t count) {
+static er_file *take_request(const wchar_t *path, bool compressed, const wchar_t *const *names, size_t count) {
     er_file *f = request(path, compressed, names, count);
-    CHECK(f);
-    f->queued = false;
+    CHECK(f && inbox == f);
+    inbox = f->next;
+    return f;
+}
+static er_file *fake_request(const wchar_t *path, bool compressed, const wchar_t *const *names, size_t count) {
+    er_file *f = take_request(path, compressed, names, count);
+    bool ok = false;
     if (wcsstr(path, L".tpfbhd")) {
         CHECK(!compressed);
-        f->status = extract(f, index_data, sizeof index_data);
+        ok = extract(f, index_data, sizeof index_data);
     } else if (wcsstr(path, L".mtmskbnd")) {
         CHECK(compressed);
-        f->status = extract(f, mask_data, sizeof mask_data);
+        ok = extract(f, mask_data, sizeof mask_data);
     } else if (wcsstr(path, L"menutpfbnd:")) {
         CHECK(compressed);
         wcscpy(last_path, f->path);
-        f->status = extract(f, tpf, sizeof tpf);
-    } else
-        f->status = -1;
+        ok = extract(f, tpf, sizeof tpf);
+    }
+    finish_file(f, ok ? 1 : -1);
     return f;
 }
 static er_texture *upload(er_bytes bytes) {
@@ -85,12 +90,30 @@ int main(int argc, char **argv) {
     memcpy(tpf + 80, "DDS ", 4);
     const wchar_t *parts[] = {L"missing", L"DDS1"};
     er_bytes bytes;
-    er_file *file = request(L"menu:/FILE", true, parts, 2);
+    er_file *file = take_request(L"menu:/FILE", true, parts, 2);
     CHECK(file && !wcscmp(file->path, L"menu:/file"));
     CHECK(!poll(file, 0, &bytes));
-    file->status = extract(file, tpf, sizeof tpf);
+    finish_file(file, extract(file, tpf, sizeof tpf) ? 1 : -1);
     CHECK(poll(file, 0, &bytes) < 0 && poll(file, 1, &bytes) == 1 && bytes.size == 148);
     release_file(file);
+    CHECK(!active);
+    for (int i = 0; i < 128; i++) {
+        file = request(L"menu:/cancel", false, NULL, 0);
+        CHECK(file);
+        release_file(file);
+    }
+    CHECK(!request(L"menu:/overflow", false, NULL, 0));
+    pump_files(false);
+    CHECK(!active);
+    file = request(L"menu:/queued", false, NULL, 0);
+    CHECK(file);
+    er_file *inflight = take_request(L"menu:/submitted", false, NULL, 0);
+    release_file(inflight);
+    pump_files(true);
+    CHECK(active == 2 && poll(file, 0, &bytes) == -1 && !bytes.data && !bytes.size);
+    release_file(file);
+    complete(0, inflight, NULL, 0);
+    CHECK(!active);
     update_resources();
     CHECK(terrain_ready());
     prepare();
@@ -117,13 +140,14 @@ int main(int argc, char **argv) {
         CHECK(buffer && fread(buffer, 1, n, fp) == n);
         fclose(fp);
         const wchar_t *atlas = L"SB_MapCursor";
-        er_file *images = request(L"menu:/hi/01_common.tpf.dcx", true, &atlas, 1);
+        er_file *images = take_request(L"menu:/hi/01_common.tpf.dcx", true, &atlas, 1);
         CHECK(images);
-        images->status = extract(images, buffer, n);
+        finish_file(images, extract(images, buffer, n) ? 1 : -1);
         free(buffer);
         CHECK(poll(images, 0, &bytes) == 1 && bytes.size >= 128 && !memcmp(bytes.data, "DDS ", 4));
-        printf("Atlas %u x %u, %zu bytes\n", u32(bytes.data + 16), u32(bytes.data + 12), bytes.size);
+        printf("Atlas %u x %u, %zu bytes\n", read_u32(bytes.data + 16), read_u32(bytes.data + 12), bytes.size);
         release_file(images);
     }
+    CHECK(!active);
     return 0;
 }

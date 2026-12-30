@@ -45,6 +45,8 @@ void draw_clients(er_layer layer, float w, float h) {
     REQUIRE(t);
     er_quad q = {0, 0, 64, 0, 0, 64, 0, 0, 1, 1, UINT_MAX};
     quad(&q, t);
+    retire((er_texture *)((uintptr_t)t + 1));
+    REQUIRE(valid_texture(t));
     quad(&q, t);
     retire(t);
     end_panel(.5f, 0, 0);
@@ -85,7 +87,7 @@ static void verify(ID3D12Device *d, ID3D12CommandQueue *queue, er_layer layer) {
     OK(ID3D12GraphicsCommandList_Close(cl));
     ID3D12CommandList *list = (void *)cl;
     CALL(queue, ExecuteCommandLists, 1, &list);
-    uint64_t expected = r.seq + 1;
+    uint64_t expected = r.broken ? 1 : r.seq + 1;
     // Borrow the actual WARP queue, target and RTV through synthetic scene records.
     base = (uintptr_t)convert_format;
     scene = (Addresses){.renderViewVtable = 1, .textureVtable = 2, .viewportOffset = 8, .renderPostOffset = 8};
@@ -154,6 +156,11 @@ int main(int argc, char **argv) {
     REQUIRE(init(d, queue));
     for (int i = 0; i < 8; i++)
         verify(d, queue, i % 2 ? ER_BELOW_UI : ER_ABOVE_UI);
+    uint64_t prior = generation();
+    r.broken = true;
+    ++r.seq; // Model a submission whose fence signal failed.
+    verify(d, queue, ER_BELOW_UI);
+    REQUIRE(generation() != prior);
     destroy_renderer();
     DROP(queue);
     DROP(d);

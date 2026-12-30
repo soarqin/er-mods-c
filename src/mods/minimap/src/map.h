@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <er_overlay/er_overlay_api.h>
+#include <er_overlay/detail/read.h>
 #include <stdlib.h>
 #include <math.h>
 #include <stdio.h>
@@ -82,11 +83,6 @@ const catalog *prepare(void);
 void finish(void);
 static inline unsigned u16(const uint8_t *p) {
     return p[0] + 256u * p[1];
-}
-static inline uint32_t u32(const uint8_t *p) {
-    uint32_t v;
-    memcpy(&v, p, 4);
-    return v;
 }
 typedef bool (*entry_fn)(void *, const wchar_t *, er_bytes);
 bool binder(er_bytes, entry_fn, void *);
