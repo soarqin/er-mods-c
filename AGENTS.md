@@ -1,23 +1,27 @@
-# er_param 和 er_overlay 的 API 同步更新规则
+# Project documentation
 
-修改以下模块的公开接口时，**必须在同一变更中同步更新接口代码、对应的公开头文件注释和该模块的使用文档**。仅修改实现但改变了调用方可观察的行为时也适用。两个模块都受影响时，分别更新两份文档。
+Write all project documentation in English. This applies to new and existing documents, including this file, READMEs, API guides, public API comments, research notes, and the prose and comments in examples.
 
-| 模块 | 接口声明和相关类型 | 导出表 | 独立使用文档 |
+## Keeping the er_param and er_overlay APIs in sync
+
+When changing either public API, **update the implementation, public header comments, and module guide in the same change**. This also applies to implementation changes that affect behavior visible to callers. If both modules change, update both guides.
+
+| Module | Declarations and related types | Exported table | Standalone guide |
 | --- | --- | --- | --- |
-| er_param | [er_param_api.h](src/mods/er_param/include/er_param/er_param_api.h)、[param.h](src/mods/er_param/include/er_param/param.h) 及关联的公开类型 | [provider.c](src/mods/er_param/src/provider.c) | [er_param/API.md](src/mods/er_param/API.md) |
-| er_overlay | [er_overlay_api.h](src/mods/er_overlay/include/er_overlay/er_overlay_api.h)、[keys.h](src/mods/er_overlay/include/er_overlay/keys.h) | [provider.c](src/mods/er_overlay/src/provider.c) | [er_overlay/API.md](src/mods/er_overlay/API.md) |
+| er_param | [er_param_api.h](src/mods/er_param/include/er_param/er_param_api.h), [param.h](src/mods/er_param/include/er_param/param.h), and related public types | [provider.c](src/mods/er_param/src/provider.c) | [er_param/API.md](src/mods/er_param/API.md) |
+| er_overlay | [er_overlay_api.h](src/mods/er_overlay/include/er_overlay/er_overlay_api.h) and [keys.h](src/mods/er_overlay/include/er_overlay/keys.h) | [provider.c](src/mods/er_overlay/src/provider.c) | [er_overlay/API.md](src/mods/er_overlay/API.md) |
 
-## 修改要求
+### Requirements
 
-1. 核对导出名、函数表、结构体布局、枚举、宏和实际实现。兼容扩展只在函数表末尾追加成员，保留旧成员的顺序、类型和语义。新增成员时同步更新提供方的 `api_version`、成员绑定和文档中的最低版本。`er_overlay` 还要核对 `size`。破坏兼容性的改动须给出旧客户端的处理办法和迁移示例，避免旧客户端按原布局调用新表。
-2. 在公开声明旁写明用途、参数单位和可空性、返回值、失败条件、线程限制、回调时序、所有权和失效时机中适用的内容。删除、重命名或弃用时一并清理过时注释和示例。
-3. 保持每份 `API.md` 可独立使用。同步更新构建依赖、DLL 加载顺序、获取接口和版本检查、调用与清理示例、错误处理。若 README 或仓库内调用方也引用了变化的用法，一并更新。
+1. Check export names, function tables, struct layouts, enums, and macros against the implementation. For compatible extensions, append members to the end of the table and preserve the order, types, and semantics of existing members. When adding members, update the provider's `api_version`, the member bindings, and the minimum version in the guide. Also check `size` for `er_overlay`. For breaking changes, prevent older clients from calling the new table with the old layout. Explain how to handle those clients and include a migration example.
+2. Document each public declaration alongside the code. Cover purpose, parameter units and nullability, return values, failure conditions, thread restrictions, callback timing, ownership, and lifetime as applicable. When removing, renaming, or deprecating an interface, clean up outdated comments and examples.
+3. Keep each `API.md` self-contained. Update build dependencies, DLL load order, API lookup and version checks, usage and cleanup examples, and error handling. Update any READMEs and in-tree callers that rely on the changed behavior.
 
-## 提交前检查
+### Pre-commit checks
 
-- 对照导出表逐项检查声明、注释和文档，确认没有新增但未说明的成员，也没有仍推荐已删除接口的示例。
-- 在 Windows x64 上编译受影响的文档示例。以下 PowerShell 命令按文档顺序合并同一模块的 C 代码块，使用 Clang 检查声明和调用。
-- 构建受影响的提供方和调用方，运行现有测试。说明验证结果和未覆盖的运行时场景。缺少对应注释或文档更新时，接口变更尚未完成。
+- Check each exported member against its declaration, comments, and guide. Document every new member and remove examples that recommend deleted interfaces.
+- Compile the affected examples on Windows x64. The PowerShell snippet below combines each guide's C blocks in document order and uses Clang to check declarations and calls.
+- Build the affected providers and clients and run the existing tests. Report the results and any runtime scenarios left untested. An API change is incomplete until its comments and documentation are up to date.
 
 ```powershell
 foreach ($name in 'er_param', 'er_overlay') {
@@ -31,7 +35,7 @@ foreach ($name in 'er_param', 'er_overlay') {
 }
 ```
 
-已有启用 `BUILD_TESTING` 的 `build` 目录时，在仓库根目录执行以下命令。
+If the `build` directory already exists with `BUILD_TESTING` enabled, run the following commands from the repository root.
 
 ```powershell
 cmake --build build --config Release

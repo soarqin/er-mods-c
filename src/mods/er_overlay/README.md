@@ -17,7 +17,7 @@ Both DLLs remain mapped for the process lifetime to keep outstanding game callba
 
 ## Using the provider from a C mod
 
-See the [full API guide (中文)](API.md) for the callback restrictions, resource lifetimes and examples. Follow the [API update rules](../../../AGENTS.md) when changing the interface.
+See the [full API guide](API.md) for the callback restrictions, resource lifetimes and examples. Follow the [API update rules](../../../AGENTS.md) when changing the interface.
 
 Link the CMake interface target `er_overlay::headers`. Resolve the export from the already loaded provider on a worker thread. This minimal example draws a label above the UI.
 

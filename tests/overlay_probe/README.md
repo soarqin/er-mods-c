@@ -1,17 +1,17 @@
-# er_overlay 离线实机探针
+# Offline in-game probe for er_overlay
 
-此工具用于验证[逻辑帧调研](../../docs/er_overlay_update_research.md)。它只支持调研中的 Steam 1.17.2 文件，检查磁盘 SHA-256、游戏绑定和内存入口字节后才启用观测。普通构建不输出此 DLL。请单独离线使用，不要同时加载 `er_overlay.dll`、minimap 或其他 mod。
+Use this tool to check the findings in the [game tick study](../../docs/er_overlay_update_research.md). It supports only the Steam 1.17.2 executable used in that study. Before recording events, it checks the file's SHA-256 hash, the game bindings, and the entry point bytes in memory. The default build omits this DLL. Run the probe offline on its own, with `er_overlay.dll`, minimap, and all other mods disabled.
 
-## 构建和运行
+## Build and run
 
-在仓库根目录执行。把后续命令的 `$me3` 设为本机 ME3 可执行文件路径。
+Run these commands from the repository root. Set `$me3` to the path of your local ME3 executable for the launch command below.
 
 ```powershell
 cmake -S . -B build -DBUILD_TESTING=ON
 cmake --build build --config Release --target overlay_probe
 ```
 
-先退出游戏。下例使用当前 Steam 用户的 `ER0000.sl2` 副本。若 `ER0000.ovp` 或其备份已存在，请使用新的测试文件名并同步修改启动参数。每次启动前应确认 ME3 没有加载其他配置。
+Exit the game first. This example copies the current Steam user's `ER0000.sl2`. If `ER0000.ovp` or its backup already exists, choose a new test filename and update the launch arguments to match. Before each launch, check that ME3 has no other profiles enabled.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -28,26 +28,26 @@ $probe = (Resolve-Path build/tests/Release/overlay_probe.dll).Path
 & $me3 launch --game eldenring --online=false --no-mem-patch=true --savefile ER0000.ovp --native $probe
 ```
 
-先在 ME3 日志核对 `start_online: false`、`savefile: Some("ER0000.ovp")` 和实际打开副本的记录，再进入人物。ME3 默认内存替换与本探针的堆销毁观测点冲突，因此只在本次启动关闭该选项。退出后比较 `(Get-FileHash $original).Hash -eq $hash`，保留原存档。
+Before loading a character, check the ME3 log for `start_online: false`, `savefile: Some("ER0000.ovp")`, and confirmation that the game opened the copy. ME3's default memory patch conflicts with the probe's heap destruction hook, so disable it for this launch only. After exiting, verify that `(Get-FileHash $original).Hash -eq $hash` returns true. Keep the original save.
 
-## 采样流程
+## Collect samples
 
-1. 在标题画面停留数秒，再读档。进入游戏后保持可见至少 10 秒。探针运行现有 minimap 的地图采集代码，跳过资源解压、第三方标记和绘制。地图可见时每隔 2 秒请求一批 8 个游戏资源，共 4 批，每批提交后立即放弃一半。
-2. 用 F6 标记手动操作的时间点，分别测试打开和关闭地图、传送、死亡复活、返回标题、再次读档和切换角色。记录每个标记对应的实际操作。另测窗口拖动、不同帧率与菜单暂停。按键需保持约 0.2 秒。
-3. F8 可停止探针的文件请求，保留帧采集和销毁观测。测试关停时的未完成请求时，在首批请求开始后操作，另开一轮完成全量请求。正常从游戏菜单退出，避免强行结束进程丢失销毁记录。
+1. Stay on the title screen for a few seconds, then load a save. Keep the map overlay visible for at least 10 seconds in game. The probe runs minimap's existing map collection code but skips resource decompression, third-party markers, and drawing. While the map is visible, it requests four batches of eight game assets at two-second intervals. It abandons half the requests in each batch immediately after submission.
+2. Press F6 to mark each manual action and record which action each mark represents. Test opening and closing the map, fast travel, death and respawn, returning to the title screen, reloading, and changing characters. Also test window dragging, different frame rates, and pausing in menus. Hold each key for about 0.2 seconds.
+3. Press F8 to stop file requests while continuing frame sampling and teardown monitoring. To test shutdown with requests outstanding, start shutting down after the first batch begins. Run a separate session to complete all requests. Exit normally through the game menu so the probe can record teardown.
 
-## 读取报告
+## Read the report
 
-DLL 同目录会生成 `probe-进程号.bin`，约 64 MiB，每条记录 64 字节。可以在游戏运行时读取。若同一进程号的文件已存在，工具会拒绝覆盖。日志含进程内地址，建议只分享汇总。文件写满后不再追加。
+The probe writes `probe-<pid>.bin` next to the DLL. The file is about 64 MiB with 64-byte records. You can read it while the game is running. The probe refuses to overwrite an existing file for the same process ID and stops appending when the file fills up. Share only summaries because the trace contains process memory addresses.
 
 ```powershell
 $trace = Get-ChildItem (Split-Path $probe) -Filter 'probe-*.bin' | Sort-Object CreationTime | Select-Object -Last 1
 python tests/overlay_probe/report.py $trace.FullName
-# 正常退出后再执行完整性检查
+# Run the integrity check after a normal exit.
 python tests/overlay_probe/report.py $trace.FullName --final
 ```
 
-- `enter / join / exit / sample` 分别对应调度入口、等待完成、调度返回和样本。`join` 检查状态 4 和阶段 -1。允许安装期间首个调度未被记录而先收到等待回调，单列为 `during_install`。
-- `valid_us`、`steady_us` 和 `collect_us` 分别统计有效采集、复用缓存和刷新 PARAM 时的微秒耗时。`to_scene_ms` 是采样记录到下一次观察到它的场景提交间隔，不代表 GPU 显示延迟。`interval_ms` 包括加载和窗口停顿。
-- `lifecycle` 记录相对秒数、释放路径、进入或离开、线程和当前调度序号。`transitions` 记录相对秒数、调度序号、有效性和地图代次。单看可见性切换不能判定发生了死亡或传送，需与实机操作对照。
-- `--final` 检查未配对的调度与请求、采样重叠、提交和完成时序、关键事件是否出现。退出码为 0 只表示已记录的事件通过这些检查。仍需人工核对场景覆盖范围、游戏线程和耗时。
+- `enter / join / exit / sample` correspond to scheduler entry, completion of the wait, scheduler return, and sampling. `join` checks for state 4 and phase -1. During installation the probe can observe a wait callback before it records the first scheduler entry. The report counts this separately as `during_install`.
+- `valid_us`, `steady_us`, and `collect_us` measure valid sampling, cache reuse, and PARAM refresh time in microseconds, respectively. `to_scene_ms` measures the interval from recording a sample to the next scene submission that observes it. GPU display latency falls outside this measurement. `interval_ms` includes loading and window stalls.
+- `lifecycle` records elapsed seconds, the release path, entry or exit, thread, and current dispatch number. `transitions` records elapsed seconds, dispatch number, validity, and map generation. Match visibility changes to the actions you recorded. A transition alone cannot identify death or fast travel.
+- `--final` checks for unmatched dispatches and requests, overlapping samples, submission and completion order, and the presence of key events. Exit code 0 means the recorded events passed those checks. Review scenario coverage, game threads, and timings manually.

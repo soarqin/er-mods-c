@@ -1,104 +1,104 @@
-# er_overlay 在游戏逻辑帧采集数据的可行性
+# Sampling game state on the game tick in er_overlay
 
-**可行。首选在游戏本轮任务完成、调度器返回后采集只读快照。** 新版将原有的 `update` 拆为游戏线程的 `game_update` 和工作线程的 `worker_update`。minimap 在游戏线程采集标记，在工作线程解析和解压资源。
+**The best time to take a read-only snapshot is after the game finishes the current batch of tasks and the scheduler returns.** The new version splits `update` into `game_update` on the game thread and `worker_update` on a worker thread. Minimap collects markers on the game thread and parses and decompresses resources on the worker.
 
-静态调研针对提交 `52340da`。分析对象为本机 Windows x64 Steam 样本，使用 IDA、PE 异常目录、反汇编及仓库的 [overlay_scan](../src/mods/er_overlay/src/scan.c) 离线核对。当前安装的文件与 1.17.2 样本 SHA-256 一致，为 `f9118fea2cfd8fa3901e8060bfadb1552cb2471771ded8a5b662c4e298ffb328`。以下地址均为十六进制 RVA，正文以 1.17.2 为例。函数用途根据调用关系推断。后续实机测试见第 6 节。
+The static analysis used commit `52340da` and a local Windows x64 Steam executable. Offline checks used IDA, the PE exception directory, disassembly, and the repository's [overlay_scan](../src/mods/er_overlay/src/scan.c). The installed file matched the 1.17.2 sample's SHA-256 hash, `f9118fea2cfd8fa3901e8060bfadb1552cb2471771ded8a5b662c4e298ffb328`. All addresses below are hexadecimal RVAs. The main discussion uses 1.17.2. Function roles are inferred from call relationships. Section 6 covers subsequent in-game tests.
 
-## 1. 调度器在何处等待
+## 1. Where the scheduler waits
 
-1. `WinMain` 路径的 `C91A90` 有两段循环，分别调用 `DED8D0` 和 `DED4B0`，两条路径都进入 `EB56E0`。另有窗口消息处理路径 `E93160` 在消息 `0x113`（`WM_TIMER`）时进入 `DEC990 → EB56E0`。只数外层函数调用会把特殊更新也算进去。
-2. `EB56E0 → 26593A0 → 2659310`。`2659310` 检查调度器 `+0x38` 的重入标志，执行前置队列，读取帧参数 `+8` 的浮点值，置位后调用 `+0x40` 对象的虚表 `+0x28`。返回后清除标志并处理后置队列。重入或执行器为空时可能跳过分发。
-3. 根据 `EB4ED0` 的构造路径、`2690CD0` 写入的虚表 `329EDB0` 和 `2659580` 传递的执行器指针，虚调用目标为 `2690580`。它安排工作队列，在调用线程处理一部分任务，最后于 `26908C5` 调用 `26A44B0`。
-4. `26A44B0` 逐个检查队列的 `+0x32` 忙碌标志。仍有任务时回到检查循环，调用线程还能继续取出并执行自己的待办任务。工作函数 `26DA1A0` 在处理结束时清除标志。该等待覆盖本轮分发的队列，不覆盖外部 mod、独立文件线程或 GPU。
-5. 任务执行函数 `26D9530` 调用 `26D8C10` 推进阶段。`26D89A0` 建立两组参与位图，`26D8B60` 和 `26D8AE0` 清除对应位。推进逻辑检查 `+0x20`、`+0x24`，到达阶段表末尾时将 `+0x1C` 置为 4，`+0x18` 置为 -1。`26908CF` 在等待返回后检查状态 4，再复位状态。**完成标志的检查发生在原函数内部，函数返回后再读可能已经是 0。**
+1. On the `WinMain` path, `C91A90` has two loops that call `DED8D0` and `DED4B0` respectively. Both reach `EB56E0`. The window message handler at `E93160` also takes the `DEC990 → EB56E0` path on message `0x113` (`WM_TIMER`). Counting only outer function calls would include these special updates.
+2. The call chain continues through `EB56E0 → 26593A0 → 2659310`. At `2659310`, the scheduler checks the reentry flag at `+0x38`, runs the pre-dispatch queue, and reads the float at frame parameter offset `+8`. It sets the flag and calls vtable slot `+0x28` on the object at `+0x40`. On return, it clears the flag and processes the post-dispatch queue. Reentry or a null executor can cause it to skip dispatch.
+3. The construction path at `EB4ED0`, the vtable `329EDB0` written by `2690CD0`, and the executor pointer passed by `2659580` identify `2690580` as the virtual call target. It schedules work queues, runs some tasks on the calling thread, and finally calls `26A44B0` at `26908C5`.
+4. `26A44B0` checks the busy flag at `+0x32` in each queue. While work remains, it repeats the checks and the calling thread can still pick up and execute its own pending tasks. Worker function `26DA1A0` clears the flag when it finishes. The wait covers the queues in this dispatch only. External mods, independent file threads, and the GPU can still be active.
+5. Task executor `26D9530` calls `26D8C10` to advance the phase. `26D89A0` builds two sets of participant bitmaps. `26D8B60` and `26D8AE0` clear the corresponding bits. The phase logic checks `+0x20` and `+0x24`. At the end of the phase table it sets `+0x1C` to 4 and `+0x18` to -1. After the wait returns, `26908CF` checks for state 4 and resets it. **The original function checks completion internally. By the time it returns, the state may already be 0.**
 
-### 任务顺序
+### Task order
 
-`EB5E10` 分两次循环读取任务描述和阶段表。1.17.2 的描述表位于 `2C06FD0`，每项 32 字节，阶段表位于 `2C084F0`，每行 6 个 32 位槽位，共 137 行。下面的行号从 0 开始。相邻行可以引用同一个任务，不能把行数当成回调次数。
+`EB5E10` reads the task descriptors and phase table in separate loops. In 1.17.2 the descriptor table starts at `2C06FD0` with 32-byte entries. The phase table at `2C084F0` has 137 rows of six 32-bit slots each. Row numbers below start at 0. Adjacent rows can reference the same task, so the row count cannot predict the callback count.
 
-| 行号 | 任务 | 对采样的影响 |
+| Rows | Tasks | Implications for sampling |
 | --- | --- | --- |
-| 0、2、4 | `FrameBegin`、`SystemStep`、`GameFlowStep` | 本轮菜单、相机还未更新 |
-| 102、103 | `MenuMan`（ID 126），另有角色回读和 `HavokAi_World` | 有并行任务，菜单回调结束时相机尚未进入本轮更新 |
-| 104 | `CameraStep`（ID 106），另有 AI 任务 | 此行仍有其他参与者 |
-| 107–109、114 | 游戏内菜单、标题菜单、通用菜单、`GameFlowStep_Post` | 可识别界面阶段，尚未完成整轮任务 |
-| 125–130 | `DrawStep` 至 `Draw_Post` | 渲染提交与执行不等于逻辑帧完成 |
-| 132、133、134、136 | `FileStep`、`Flip`、`DelayDeleteStep`、`FrameEnd` | 延迟删除可能使早先得到的指针失效，须在完成后重新取根指针 |
+| 0, 2, 4 | `FrameBegin`, `SystemStep`, `GameFlowStep` | The menu and camera have yet to update for this tick. |
+| 102, 103 | `MenuMan` (ID 126), character readback, and `HavokAi_World` | Tasks run in parallel. The camera update has yet to start when the menu callback finishes. |
+| 104 | `CameraStep` (ID 106) and AI tasks | Other participants are still active in this row. |
+| 107–109, 114 | In-game menu, title menu, common menu, and `GameFlowStep_Post` | These identify UI phases while the dispatch is still in progress. |
+| 125–130 | `DrawStep` through `Draw_Post` | Render submission and execution do not establish that the game tick is complete. |
+| 132, 133, 134, 136 | `FileStep`, `Flip`, `DelayDeleteStep`, `FrameEnd` | Deferred deletion can invalidate earlier pointers. Reacquire root pointers after completion. |
 
-**接入建议**：第一版诊断可在 `2659310` 外层记录进入、退出和嵌套深度，在 `2690580` 确认属于本轮的实际分发，在复位前观测完成状态。只为已完成的最外层调度生成一次序号，等 `2659310` 的后置工作结束后发布。不要仅凭 `EB56E0` 返回、线程 ID、固定 16 ms 或渲染序号判定发生了一次游戏更新。该位置通常要等下一次绘制才能看到采样结果，须实测延迟。
+**Recommended instrumentation.** Record entry, exit, and nesting depth around `2659310`. Confirm the actual dispatch for this tick at `2690580` and observe completion before the reset. Assign one sequence number per completed outermost dispatch and publish it after `2659310` finishes its post-dispatch work. The return from `EB56E0`, a thread ID, a fixed 16 ms interval, or a render sequence number alone cannot establish that a game update occurred. Results from this sampling point usually appear on the next draw. Measure the delay in game.
 
-## 2. 为什么现有读取仍有风险
+## 2. Risks in the existing reads
 
-[provider.c](../src/mods/er_overlay/src/provider.c) 的共享锁保护订阅列表，游戏的释放路径不持有这把锁。[read.h](../src/mods/er_overlay/include/er_overlay/detail/read.h) 的 `ReadProcessMemory` 能判断这次复制是否完整，无法判断地址仍属于原来的对象。
+The shared lock in [provider.c](../src/mods/er_overlay/src/provider.c) protects the subscription list. The game's deallocation paths do not acquire it. In [read.h](../src/mods/er_overlay/include/er_overlay/detail/read.h), `ReadProcessMemory` can verify that a copy completed, but cannot tell whether the original object still occupies that address.
 
-| 对象 | 1.17.2 证据 | 对调用方的影响 |
+| Object | Evidence from 1.17.2 | Implications for callers |
 | --- | --- | --- |
-| 世界地图视图 | `7663A0` 将 `767CB0` 注册到 `MenuMan`。`767CB0 → 7EFB80 → 888D10` 更新地图数据。`AF5260 → 7672D0 → 7EEAC0` 释放视图，`7EEB49` 调用分配器释放，`7EEB51` 才清空 `owner + 0x250`。 | 存在对象已释放而槽位仍保存旧地址的窗口。菜单本身未变化也不能证明视图有效。 |
-| 菜单管理器 | `CSSystemStep::STEP_Finish_forGameFlow` 对应 `DF1D10`。`DF1F08` 调用析构，`DF1F14` 释放，`DF1F18` 清空全局槽。 | `visible()` 也追踪此指针，[draw_map](../src/mods/minimap/src/render.c) 在调研时仍直接读取，现在只查询缓存。 |
-| 玩家数据、事件标志 | `255D80` 的释放调用和清空槽位在 `255DC4`、`255DD2`。事件管理器对应 `679B57`、`679B60`。 | 管理器或内部存储可能被替换。跨帧保存标志存储地址会保留旧数据。 |
-| PARAM 和标记 | [rows](../src/mods/er_overlay/src/state.c) 复制数据并检查表头和表地址，部分行回调执行后仍可能返回失败。[collect](../src/mods/minimap/src/data.c) 原先没有检查三次 `rows` 的返回值，现在会丢弃失败批次。 | 收集失败应丢弃整批或显式降级。仅比较根指针不能发现同地址重建或原地修改。 |
+| World map view | `7663A0` registers `767CB0` with `MenuMan`. `767CB0 → 7EFB80 → 888D10` updates the map data. `AF5260 → 7672D0 → 7EEAC0` releases the view. `7EEB49` calls the allocator to free it, then `7EEB51` clears `owner + 0x250`. | The slot briefly holds a freed address. An unchanged menu cannot guarantee a valid view. |
+| Menu manager | `CSSystemStep::STEP_Finish_forGameFlow` corresponds to `DF1D10`. `DF1F08` calls the destructor, `DF1F14` frees the object, and `DF1F18` clears the global slot. | `visible()` also tracks this pointer. At the time of the study, [draw_map](../src/mods/minimap/src/render.c) still read it directly. It now queries only the cache. |
+| Player data and event flags | In `255D80`, `255DC4` frees the object and `255DD2` clears the slot. The corresponding event manager sites are `679B57` and `679B60`. | The game may replace the manager or its internal storage. Keeping flag storage addresses across frames can expose stale data. |
+| PARAM and markers | [rows](../src/mods/er_overlay/src/state.c) copies data and checks the table header and address. It can still fail after delivering some rows. [collect](../src/mods/minimap/src/data.c) originally ignored the return values of three `rows` calls. It now discards failed batches. | Discard the entire batch on failure or explicitly fall back to reduced functionality. Root pointer comparisons miss reconstruction at the same address and in-place edits. |
 
-前次离线实验使用仓库的 `flag(5001)`，让另一线程替换标志块后撤销旧页提交，再在原址重新提交。旧页不可读时返回 0，原址复用后读到了 1，当时新块的对应位是 0，约 200 ms 缓存过期后恢复为 0。这个结果证明了误读风险，未复现游戏崩溃。
+An earlier offline experiment used the repository's `flag(5001)` while another thread replaced the flag block, decommitted the old page, and recommitted it at the same address. The read returned 0 while the page was unreadable. After address reuse, it returned 1 even though the corresponding bit in the new block was 0. It returned 0 again when the cache expired after about 200 ms. The experiment demonstrated an incorrect read without reproducing a game crash.
 
-## 3. 文件 API 有独立的生命周期
+## 3. The file API has its own lifetime
 
-- `CSFileStep::STEP_Init`（`1F8310`）构造 `CSFileRepository`，保存在步骤对象 `+0xD0`。`1F5E20 → 2656C40 → 26F3CC0 → 26ED110` 建立 `RSLoadManager`，全局槽为 `48641C0`。
-- `26F0290` 在入口检查 `manager + 0xE38`。`1A2720` 使用临界区管理请求编号，`26EFA50` 和 `26F0470` 对 `manager + 0x10` 使用同一自旋锁，分别插入和取走待处理链表。`26F5A10` 另有队列同步。内部有并发保护，锁的覆盖范围没有延伸到 overlay 从全局槽取指针的时刻。
-- `CSFileStep::STEP_Finish`（`1F8170`）在 `1F8284` 通过 `+0xD0` 对象的虚表槽 `+8` 进入析构 `1F5FD0`，随后 `26ED5A0 → 26F41C0 → 26ED060 → 26F0220`。关闭路径先 flush，再置结束标志、排入结束工作并经 `1EDA2C0 → 1F3E000` 调用 `WaitForSingleObject`。返回后释放管理器，最后清空全局槽。等待结束事件不能为另一个线程刚取出的旧地址提供引用。
-- `26FABF0` 在请求临界区内回调，成功时先交出缓冲区。[files.c](../src/mods/er_overlay/src/files.c) 的 `complete` 通过保存的 allocator 虚表槽 13 归还缓冲区。`finish_file` 协调客户端释放和异步完成，保护的是 `er_file`。尚未证明第三方请求在所有退出顺序下都能在分配器销毁前得到回调。
+- `CSFileStep::STEP_Init` (`1F8310`) constructs `CSFileRepository` and stores it at `+0xD0` in the step object. `1F5E20 → 2656C40 → 26F3CC0 → 26ED110` creates `RSLoadManager` with its global slot at `48641C0`.
+- `26F0290` checks `manager + 0xE38` on entry. `1A2720` manages request IDs in a critical section. `26EFA50` and `26F0470` use the same spinlock at `manager + 0x10` to insert into and detach the pending list, respectively. `26F5A10` has separate queue synchronization. These internal locks leave the overlay's initial pointer read from the global slot unprotected.
+- At `1F8284`, `CSFileStep::STEP_Finish` (`1F8170`) calls destructor `1F5FD0` through vtable slot `+8` of the object at `+0xD0`. The path continues through `26ED5A0 → 26F41C0 → 26ED060 → 26F0220`. Shutdown flushes first, sets the termination flag, queues termination work, and calls `WaitForSingleObject` through `1EDA2C0 → 1F3E000`. It then frees the manager and finally clears the global slot. Waiting for the termination event cannot keep the manager alive for another thread that just read the old address.
+- `26FABF0` invokes the callback inside the request critical section, handing over the buffer first on success. In [files.c](../src/mods/er_overlay/src/files.c), `complete` returns the buffer through vtable slot 13 of the saved allocator. `finish_file` coordinates client release and asynchronous completion to protect `er_file`. It remains unclear whether third-party requests always receive callbacks before allocator destruction under every shutdown order.
 
-建议让工作线程继续排队，请求的原生 `submit/flush` 由已验证的游戏阶段串行执行。优先比较 `CSFileStep::STEP_Update`（`1F8600`）与整轮完成后的提交时机。在 `STEP_Finish` 入口关闭新请求、使未提交请求失败，完成回调按原分配器归还缓冲区。不要在游戏线程持锁等待可能依赖下一轮调度的 I/O。只移动客户端 `update` 会把 [pump_files](../src/mods/er_overlay/src/files.c) 留在原工作线程，文件风险仍然存在。
+Keep queueing requests on the worker thread and serialize native `submit/flush` operations in a verified game phase. First compare submission during `CSFileStep::STEP_Update` (`1F8600`) with submission after the full dispatch. At `STEP_Finish` entry, reject new requests and fail unsubmitted ones. Return buffers through the original allocator in completion callbacks. Never hold a lock on the game thread while waiting for I/O that may need the next dispatch. Moving only the client's `update` leaves [pump_files](../src/mods/er_overlay/src/files.c) on the original worker thread with the same lifetime risks.
 
-## 4. 实施边界
+## 4. Implementation constraints
 
-- v1 尚未公开发布，直接更新原有描述符并要求填写 `size`，调用方和提供方一起重新构建。仅 `game_update` 可访问 `map_state`、`flag` 和 `rows`。其余线程只读取缓存的可见性和已发布的数据。参见[接口指南](../src/mods/er_overlay/API.md)。
-- 游戏阶段在同一次回调内读取可见性、位置、朝向、标记和需要的事件值。不要将 `viewModel`、原生树节点、行地址或标志存储地址放进快照。按地图和存档生命周期切换缓存，失效时立即发布不可见状态。
-- 低频 PARAM 数据按需复制，保留长度与版本校验。工作线程负责资源解析和解压。当前实现每次刷新标记时仍在游戏线程排序并转换坐标。绘制线程只取快照和操作 GPU，移除其对原生 `visible()` 的依赖。快照交换时避免游戏线程等待整个绘制过程。
-- 找不到唯一的调度入口、无法确认完成状态或检测到重入时，跳过本轮采样。纯绘制功能可以继续工作。不得将未验证的入口当成可靠的生命周期保证。
+- Since v1 had no public release yet, the descriptor changed in place. Fill in `size` and rebuild clients and provider together. Access `map_state`, `flag`, and `rows` only in `game_update`. Other threads read cached visibility and published data only. See the [API guide](../src/mods/er_overlay/API.md).
+- Read visibility, position, heading, markers, and required event values in a single game callback. Keep `viewModel`, native tree nodes, row addresses, and flag storage addresses out of snapshots. Switch caches when the map or save changes and publish a hidden state immediately on invalidation.
+- Copy infrequently changing PARAM data on demand and retain length and version checks. Parse and decompress resources on the worker thread. The current implementation still sorts markers and converts coordinates on the game thread at each marker refresh. Limit the render thread to consuming snapshots and working with the GPU. Remove its dependency on live game reads through `visible()`. Keep snapshot exchanges short so the game thread never waits for a full draw.
+- Skip sampling for the tick if the scheduler entry point is ambiguous, completion cannot be verified, or reentry occurs. Drawing alone can continue. An unverified entry point provides no reliable lifetime guarantee.
 
-## 5. 验证范围与剩余问题
+## 5. Validation coverage and open questions
 
-离线验证覆盖 30 份 EXE 的调度入口、虚调用关联、阶段推进、等待循环及复位特征。现有 overlay 扫描通过的 21 份样本还核对了菜单注册到地图更新的调用、释放后清空视图槽的顺序、文件关闭对同一管理器的 flush 与结束工作入队。1.02 到 1.04.1 的 9 份样本在原有场景开始回调检查处失败，未据此宣称支持这些版本。逐版本数据见下表。地址用于复核，运行时应验证代码关系，不要硬编码地址。
+Offline checks covered scheduler entry, virtual call targets, phase advancement, wait loops, and reset patterns in 30 executables. For the 21 samples that passed the existing overlay scan, the checks also traced menu registration through map updates, verified that the view slot clears after release, and confirmed that file shutdown flushes and queues termination work on the same manager. Nine samples from 1.02 through 1.04.1 failed the existing scene-start callback check. Support for those versions remains unverified. The appendix lists addresses by version for review. At runtime, verify the code relationships and avoid hard-coded addresses.
 
-以下是实机测试的场景清单。判断覆盖范围时需同时核对实际操作和探针记录。
+Use this checklist for in-game testing. Compare actual player actions with the probe trace when assessing coverage.
 
-| 场景 | 记录内容和通过条件 |
+| Scenario | What to record and verify |
 | --- | --- |
-| 正常游玩、不同帧率、暂停和拖动窗口 | 记录调用来源、线程 ID、嵌套深度、分发次数、状态 4 和采样序号。每个实际完成的最外层调度最多发布一次，漏采单独计数。核对 `WM_TIMER` 路径。 |
-| 传送、死亡复活、读档、返回标题、换角色 | 比较视图、菜单、玩家、标志和 PARAM 的创建与释放时序。地址重用时也要切换快照代次，检查采集是否与释放重叠。 |
-| 打开大地图、切换 DLC、加载失败 | 无有效上下文时立即隐藏，上一张地图的行或标记不能进入下一代快照。 |
-| 大量异步请求、关停 overlay、退出游戏 | 记录入队、提交、关闭、完成、归还缓冲区的线程及顺序。关闭后无新提交，无重复回收，检查未完成请求和分配器寿命。 |
-| 性能 | 统计采样和等待时长的 P50、P95、P99、最大值及快照到绘制的延迟。分别观察首次资源加载与稳定运行。 |
+| Normal play, different frame rates, pausing, and window dragging | Record call origin, thread ID, nesting depth, dispatch count, state 4, and sample sequence number. Publish at most once per completed outermost dispatch. Count missed samples separately and check the `WM_TIMER` path. |
+| Fast travel, death and respawn, loading, returning to title, and switching characters | Compare creation and release timing for the view, menu, player, flags, and PARAM. Advance the snapshot generation even on address reuse and check for overlap between sampling and deallocation. |
+| Opening the world map, switching to DLC, and load failures | Hide immediately when the context becomes invalid. Keep rows and markers from the previous map out of the new snapshot generation. |
+| Heavy asynchronous I/O, overlay shutdown, and game exit | Record threads and ordering for queueing, submission, shutdown, completion, and buffer return. Check for submissions after shutdown, duplicate releases, outstanding requests, and allocator lifetime. |
+| Performance | Measure P50, P95, P99, and maximum sampling and wait times, plus snapshot-to-draw latency. Separate initial resource loading from steady operation. |
 
-## 6. 1.17.2 实机观测
+## 6. In-game observations on 1.17.2
 
-使用 [overlay_probe](../tests/overlay_probe/README.md) 和独立存档副本。ME3 关闭联网和内存替换，仅加载探针。原始存档 SHA-256 在测试前后保持一致。
+The tests used [overlay_probe](../tests/overlay_probe/README.md) and a separate save copy. ME3 ran offline with memory patching disabled and loaded only the probe. The original save's SHA-256 hash stayed the same throughout testing.
 
-- **传送与死亡复活**。首次读档、传送、死亡复活、返回标题后重读的首个可见帧都曾读到 `rawMapId == UINT32_MAX`。应丢弃这个样本。死亡前后视图地址相同，探针记录到第 35529 轮释放、第 35539 轮同址重建。旧实现跳过了不可见期间的 `map_state`，导致复活后代次仍为 2。重新可见时必须让旧缓存失效。
-- **事件标志和退出观测**。首轮探针误把 `679B20` 当成函数入口，退出时发生访问异常。该地址是已分配栈帧的函数内部续段。实际入口为 `679B10`。修正后的探针通过 `RtlLookupFunctionEntry` 检查每个入口并拒绝链式展开记录。首轮退出数据作废。
-- **关闭顺序**。修正后从标题界面正常退出的独立测试记录了 1147 轮调度。菜单、玩家数据、事件标志、文件管理器、堆在调度线程销毁，PARAM 仓库的销毁位于另一线程。文件步骤先进入关闭，期间完成管理器销毁，最后才销毁堆。不能把逻辑帧当成所有异步工作的全局锁。
+- **Fast travel and respawn.** The first visible frame sometimes had `rawMapId == UINT32_MAX` after the initial load, fast travel, respawning, or reloading from the title screen. Discard that sample. The view had the same address before and after death. The probe recorded its release at dispatch 35529 and reconstruction at the same address at dispatch 35539. The old implementation skipped `map_state` while hidden, leaving the generation at 2 after respawn. Invalidate old caches when visibility returns.
+- **Event flags and exit tracing.** The first probe mistook `679B20` for a function entry point, causing an access violation on exit. That address lies inside a function whose stack frame is already allocated. The actual entry point is `679B10`. The corrected probe checks each entry with `RtlLookupFunctionEntry` and rejects chained unwind records. The first run's exit data was discarded.
+- **Shutdown order.** A separate test with the corrected probe recorded 1147 dispatches during a normal exit from the title screen. The scheduler thread destroyed the menu, player data, event flags, file manager, and heap. Another thread destroyed the PARAM repository. The file step entered shutdown first, the manager was destroyed during that step, and the heap was destroyed last. A game tick cannot synchronize all asynchronous work.
 
-修正后的完整读档、F8 停止请求、返回桌面测试通过了 `report.py --final` 检查。调度进入、等待完成、调度返回、采集各 7063 次。安装探针时另有一次先于首个入口的等待回调，未纳入样本。32 次请求全部完成并归还缓冲区，其中 16 次在调用方释放后才完成。文件完成线程、场景提交线程与逻辑线程互不相同。退出后无未配对的调度、采样、请求或销毁操作。
+A full run with the corrected probe loaded a save, stopped requests with F8, exited to the desktop, and passed `report.py --final`. The probe recorded 7063 events each for scheduler entry, wait completion, scheduler return, and sampling. One extra wait callback during installation preceded the first entry and was excluded. All 32 requests completed and returned their buffers, including 16 that completed after client release. File completion, scene submission, and game logic ran on three distinct threads. No dispatch, sample, request, or destruction event remained unmatched after exit.
 
-| 项目 | 样本数 | P50 | P95 | P99 | 最大值 |
+| Measurement | Samples | P50 | P95 | P99 | Maximum |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 复用标记快照的采集（μs） | 5281 | 25.9 | 56.6 | 59.7 | 161.6 |
-| 刷新标记和 PARAM（μs） | 470 | 1008.3 | 1132.2 | 1261.0 | 1505.4 |
-| 采样到后续场景提交（ms） | 5751 | 16.630 | 17.101 | 18.181 | 104.426 |
+| Sampling with a cached marker snapshot (μs) | 5281 | 25.9 | 56.6 | 59.7 | 161.6 |
+| Refreshing markers and PARAM (μs) | 470 | 1008.3 | 1132.2 | 1261.0 | 1505.4 |
+| Sampling to subsequent scene submission (ms) | 5751 | 16.630 | 17.101 | 18.181 | 104.426 |
 
-本轮统计来自探针，包含初始地图 ID 无效的一帧，不含图标解压和真实画面显示延迟。F8 在四批请求完成后触发，未验证退出瞬间仍有原生 I/O 在途的所有时序。未单独验证固定的其他帧率、窗口拖动触发的计时器、切换角色或 DLC。其他补丁只做了静态检查。
+These probe measurements include one initial frame with an invalid map ID. They exclude icon decompression and actual display latency. F8 was pressed after all four batches finished, leaving some shutdown sequences with native I/O in flight untested. The run did not separately cover other fixed frame rates, timers triggered by window dragging, character changes, or DLC transitions. Other patches received static checks only.
 
-### 实际 DLL 联调
+### Integration test with the actual DLLs
 
-移除探针，离线加载同一次 Release 构建的 `er_overlay.dll` 和 `minimap.dll`。首次联调时地形可见，但图标未能加载。用本机游戏实际返回的 GFX 和布局数据复现后，确认 `PlaceObject3` 的 `HasImage` 标记后可以直接跟角色 ID。解析器只在 `HasClassName` 置位时读取类名，避免把 ID 当作字符串。修正后资源测试识别了 118 个含位图的帧和 4 张图集。
+After removing the probe, the test loaded `er_overlay.dll` and `minimap.dll` offline from the same Release build. Terrain appeared on the first run but icons failed to load. Reproducing the problem with GFX and layout data returned by the local game showed that a character ID can directly follow the `HasImage` flag in `PlaceObject3`. The parser now reads a class name only when `HasClassName` is set, avoiding misinterpreting the ID as a string. After the fix, the asset test identified 118 frames containing bitmaps and 4 texture atlases.
 
-再次进入巨人山顶后，日志显示地图目录读取成功，共 12,282 个变体，4 张图集全部可用。实机画面显示了地形、玩家位置和附近标记，加载提示消失。此轮验证的是最终 DLL 的显示效果，上表的性能数据仍来自独立探针。
+On returning to the Mountaintops of the Giants, the log confirmed a successful map catalog read with 12,282 variants and all 4 atlases available. Terrain, the player position, and nearby markers appeared on screen and the loading indicator disappeared. This run verified the final DLLs' visual output. The performance figures above come from the standalone probe.
 
-## 附录：逐版本静态检查
+## Appendix. Static checks by version
 
-地址均为十六进制 RVA。「释放」列指向释放视图的调用指令，其余列为函数入口。「—」表示原有扫描未通过，未进行该项联合验证。
+All addresses are hexadecimal RVAs. The Release column identifies the call instruction that frees the view. Other address columns identify function entry points. A dash (—) means the existing scan failed and the corresponding cross-check was skipped.
 
-| 版本 | 调度入口 | 分发 | 等待 | 菜单回调 | 释放 | 文件关闭 |
+| Version | Scheduler entry | Dispatch | Wait | Menu callback | Release | File shutdown |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1.02 | 25a7ef0 | 25de690 | 25f25c0 | — | — | — |
 | 1.02.1 | 25a7f40 | 25de6e0 | 25f2610 | — | — | — |
