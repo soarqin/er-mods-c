@@ -186,7 +186,9 @@ static bool place(reader *r, unsigned code, display *d) {
     }
     placement *p = d->items + i;
     if (!(flags & 1)) *p = (placement){.depth = depth, .m = identity, .scale = {1, 1, 1, 1}};
-    if ((extra & 8) || ((extra & 16) && (flags & 2))) text(r);
+    // In the game's GFX PlaceObject3, HasImage alone can be followed
+    // immediately by the character ID. Only HasClassName consumes a string.
+    if (extra & 8) text(r);
     if (flags & 2) p->id = get(r, 2);
     if (flags & 4) p->m = read_matrix(r);
     if (flags & 8) {
