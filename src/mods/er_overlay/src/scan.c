@@ -369,6 +369,37 @@ static bool uses_table(uint32_t fn, uint32_t vt) {
     return false;
 }
 
+// Verify the two matching queue passes around dispatch, its caller and the
+// status-4 branch immediately after the final join. Other joins run inside jobs.
+static bool scan_frame(GameBindings *g) {
+    uint32_t gate = unique(
+        "48 89 5C 24 08 57 48 83 EC 30 80 79 38 00 49 8B F8 48 8B D9 75 63 48 8B 49 10 E8 ?? ?? ?? ?? "
+        "48 8B 4B 28 48 85 C9 74 05 E8 ?? ?? ?? ?? F3 0F 10 47 08 F3 0F 11 05 ?? ?? ?? ?? 48 8B 4B 40 "
+        "C6 43 38 01 48 85 C9 74 17 48 8B 01 41 83 C9 FF 4C 8B 43 48 48 8B 53 50 48 89 7C 24 20 FF 50 28 "
+        "C6 43 38 00 48 8B 4B 18 E8 ?? ?? ?? ?? 48 8B 4B 28 48 85 C9 74 05 E8 ?? ?? ?? ?? 48 8B 5C 24 40 48 83 C4 30 5F C3");
+    if (!gate || root(gate) != gate || !relative(gate, 27) || !relative(gate, 41) ||
+        relative(gate, 27) != relative(gate, 103) || relative(gate, 41) != relative(gate, 117)) return false;
+    uint32_t outer = unique("40 53 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 8B DA 48 8B 0D ?? ?? ?? ?? 48 85 C9 75 2E");
+    uint32_t shim = relative(outer, 80);
+    if (!outer || !matches(outer + 76, "48 8B D3 E8") || !matches(shim, "4C 8B C2 E9") || relative(shim, 4) != gate) return false;
+    uint32_t call = unique(
+        "49 8B CD E8 ?? ?? ?? ?? 49 8B 44 24 78 83 78 1C 04 75 1C C7 40 20 00 00 00 00 C7 40 24 00 00 00 00 "
+        "C7 40 1C 00 00 00 00 C7 40 18 FF FF FF FF");
+    uint32_t join = relative(call, 4);
+    if (!call || !root(call) || !matches(join, "40 56 48 83 EC 20 80 79 30 00 48 8B F1 0F 84 A4 00 00 00") ||
+        root(join) != join || !matches(join + 64, "48 8B 5E 18 4A 8B 0C 03 0F B6 51 32 84 D2 75 6D") ||
+        !matches(join + 0x100, "41 FF 50 08 E9 27 FF FF FF 40 88 6B 32 E9 1E FF FF FF")) return false;
+    uint32_t finish = unique(
+        "40 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 48 48 89 6C 24 50 48 89 74 24 58 48 8B F9 "
+        "48 81 C1 E0 00 00 00 48 8B 01 FF 50 28 48 8B 8F C8 00 00 00");
+    if (!finish || root(finish) != finish ||
+        !local_hit(finish, "48 8B 8F D0 00 00 00 48 85 C9", true)) return false;
+    g->scheduler = gate;
+    g->join = join;
+    g->joined = call + 8;
+    g->fileFinish = finish;
+    return true;
+}
 static const char *scan_game(GameBindings *out) {
     const char *failure = find_functions();
     if (failure) return failure;
@@ -499,6 +530,7 @@ static const char *scan_game(GameBindings *out) {
             "48 8B D8 EB 02 33 DB 48 8B D6 48 8B CB E8 ?? ?? ?? ?? 84 C0 75 22 48 85 DB 74 19 4C 8B 03 33 D2 48 8B CB 41 FF 50 "
             "30 4C 8B 07 48 8B D3 48 8B CF 41 FF 50 68 33 C0 EB 03 48 8B C3 48 8B 5C 24 40 48 8B 74 24 58 48 83 C4 30 5F C3"))
         return "request factory";
+    if (!scan_frame(&g)) return "frame or file lifetime";
     *out = g;
     return NULL;
 }

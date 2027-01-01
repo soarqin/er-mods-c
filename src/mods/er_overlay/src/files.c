@@ -1,6 +1,11 @@
 #include "internal.h"
 #include <string.h>
 #include <wchar.h>
+#ifdef ER_OVERLAY_PROBE
+#include "probe_io.h"
+#else
+#define TRACE_IO(...) ((void)0)
+#endif
 
 typedef struct {
     const wchar_t *path;
@@ -40,7 +45,7 @@ static void destroy(er_file *f) {
     InterlockedDecrement(&active);
 }
 er_file *request(const wchar_t *path, bool decompress, const wchar_t *const *names, size_t count) {
-    if (!game.submit || !path || !*path || wcslen(path) > 1024 || count > 4096 || (count && !names))
+    if (!frames_running() || !game.submit || !path || !*path || wcslen(path) > 1024 || count > 4096 || (count && !names))
         return NULL;
     size_t parts = count ? count : 1;
     er_file *f = InterlockedIncrement(&active) <= 128 ? calloc(1, sizeof *f + parts * sizeof(part)) : NULL;
@@ -69,6 +74,11 @@ er_file *request(const wchar_t *path, bool decompress, const wchar_t *const *nam
         }
     f->decompress = decompress;
     AcquireSRWLockExclusive(&inbox_lock);
+    if (!frames_running()) {
+        ReleaseSRWLockExclusive(&inbox_lock);
+        destroy(f);
+        return NULL;
+    }
     f->next = inbox;
     inbox = f;
     ReleaseSRWLockExclusive(&inbox_lock);
@@ -119,11 +129,13 @@ static void finish_file(er_file *f, LONG status) {
 }
 static void complete(uint32_t status, void *ctx, void *buf, uint64_t size) {
     er_file *f = ctx;
+    TRACE_IO("complete", f, status, size, f->allocator);
     bool ok = status == 1 && buf && size && InterlockedCompareExchange(&f->status, 0, 0) != RELEASED &&
               extract(f, buf, size);
     if (buf) {
         void (*dispose)(void *, void *) = (*(void ***)f->allocator)[13];
         dispose(f->allocator, buf);
+        TRACE_IO("dispose", f, status, size, f->allocator);
     }
     finish_file(f, ok ? 1 : -1);
 }
@@ -138,9 +150,12 @@ int poll(er_file *f, size_t index, er_bytes *out) {
     return 1;
 }
 void release_file(er_file *f) {
-    if (f) finish_file(f, RELEASED);
+    if (!f) return;
+    TRACE_IO("release", f, 0, 0, 0);
+    finish_file(f, RELEASED);
 }
-void pump_files(bool stopping) {
+// Serialized by frame_lock. The last drain runs after new requests are disabled.
+void pump_files(void) {
     static er_file *pending;
     AcquireSRWLockExclusive(&inbox_lock);
     while (inbox) {
@@ -151,7 +166,7 @@ void pump_files(bool stopping) {
     }
     ReleaseSRWLockExclusive(&inbox_lock);
     if (!pending) return;
-    uintptr_t manager = stopping ? 0 : ptr(base + game.manager);
+    uintptr_t manager = frames_running() ? ptr(base + game.manager) : 0;
     void *allocator = manager ? (void *)ptr(base + game.allocator) : NULL;
     uint8_t ending;
     bool ready = allocator && READ(manager + 0xe38, ending) && !ending;
@@ -160,7 +175,7 @@ void pump_files(bool stopping) {
     bool submitted = false;
     for (er_file **p = &pending; *p;) {
         er_file *f = *p;
-        if (stopping || InterlockedCompareExchange(&f->status, 0, 0) == RELEASED) {
+        if (!frames_running() || InterlockedCompareExchange(&f->status, 0, 0) == RELEASED) {
             *p = f->next;
             finish_file(f, -1);
         } else if (ready) {
@@ -168,12 +183,17 @@ void pump_files(bool stopping) {
             f->allocator = allocator;
             uint64_t id;
             native_request req = {f->path, allocator, 128, complete, NULL, f, f->decompress ? 64u : 0u};
-            if (submit(manager, &id, &req))
+            TRACE_IO("submit", f, manager, allocator, 0);
+            if (submit(manager, &id, &req)) {
+                TRACE_IO("rejected", f, 0, 0, 0);
                 finish_file(f, -1);
-            else
+            } else
                 submitted = true;
         } else
             p = &f->next;
     }
-    if (submitted) flush(manager);
+    if (submitted) {
+        TRACE_IO("flush", manager, 0, 0, 0);
+        flush(manager);
+    }
 }

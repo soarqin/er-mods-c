@@ -18,8 +18,12 @@ static DWORD WINAPI connect_overlay(void *arg) {
     }
     er_overlay_api_get_t get = (er_overlay_api_get_t)GetProcAddress(core, "er_overlay_api_get");
     api = get ? get() : NULL;
-    if (!api || api->api_version < 1 || api->size < sizeof *api) return 1;
-    er_overlay_client client = {ER_BELOW_UI, 0, NULL, update_map, draw_map};
+    if (!api || api->api_version < 1 || api->size < sizeof *api) {
+        diagnostic("Invalid er_overlay API table\n");
+        return 1;
+    }
+    er_overlay_client client = {.size = sizeof client, .layer = ER_BELOW_UI,
+                                .game_update = update_map, .worker_update = load_map_resources, .draw = draw_map};
     if (!api->subscribe(&client)) return 1;
     diagnostic("Registered minimap with er_overlay v%u\n", api->api_version);
     return 0;

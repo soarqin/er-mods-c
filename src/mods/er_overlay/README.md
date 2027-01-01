@@ -30,6 +30,8 @@ static const er_overlay_api_t *overlay;
 static uint64_t registration;
 
 static void draw(void *user, float width, float height) {
+    (void)user;
+    (void)height;
     overlay->text(L"Ready", width * 0.5f, 40, 0, 0xffffffff);
 }
 
@@ -39,7 +41,7 @@ bool start_overlay(void) {
     er_overlay_api_get_t get = (er_overlay_api_get_t)GetProcAddress(core, "er_overlay_api_get");
     overlay = get ? get() : NULL;
     if (!overlay || overlay->api_version < 1 || overlay->size < sizeof *overlay) return false;
-    er_overlay_client client = {.layer = ER_ABOVE_UI, .draw = draw};
+    er_overlay_client client = {.size = sizeof client, .layer = ER_ABOVE_UI, .draw = draw};
     registration = overlay->subscribe(&client);
     return registration != 0;
 }
@@ -50,7 +52,9 @@ void stop_overlay(void) {
 }
 ```
 
-Call `unsubscribe` outside callbacks and outside DllMain before unloading client code. It waits for active dispatch to finish. The descriptor is copied, but the client owns its user pointer. Lower numeric priorities execute earlier. The worker and scene callbacks can overlap. Minimap builds a snapshot on the worker and swaps it under a short exclusive lock.
+Call `unsubscribe` outside callbacks and outside DllMain before unloading client code. It waits for active dispatch to finish. The descriptor is copied, but the client owns its user pointer. Lower numeric priorities execute earlier. Set `size = sizeof(er_overlay_client)` before subscribing. All three callbacks (`game_update`, `worker_update`, `draw`) can overlap.
+
+Minimap samples game state after the outer game dispatch joins, loads resources on the worker and draws from a snapshot. Only `game_update` may call `map_state`, `rows` and `flag`. Other callbacks can query cached `visible()`. File submission runs on the game thread and stops at file shutdown.
 
 Only draw callbacks may create, use or retire GPU textures. Drop obsolete handles when `generation()` changes. A panel uses local pixel coordinates. Pair each successful `begin_panel` with `end_panel`. Use `0xAABBGGRR` colors. The renderer defers descriptor reuse until the corresponding GPU fence completes.
 

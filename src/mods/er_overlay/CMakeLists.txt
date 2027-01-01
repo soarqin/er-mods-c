@@ -16,7 +16,7 @@ foreach(stage vs ps)
         DEPENDS src/quad.hlsl VERBATIM)
     list(APPEND shaders "${out}")
 endforeach()
-add_project(extdll_er_overlay SHARED src/config.c src/provider.c src/scan.c src/files.c src/state.c src/scene.c src/render.c ${shaders}
+add_project(extdll_er_overlay SHARED src/config.c src/provider.c src/scan.c src/files.c src/frame.c src/state.c src/scene.c src/render.c ${shaders}
     LANGUAGES C FOLDER extdlls OUTPUT_SUBDIR dll NO_PREFIX OUTPUT_NAME er_overlay)
 target_include_directories(extdll_er_overlay PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(extdll_er_overlay PRIVATE er_overlay::headers process minhook d3d12 gdi32)

@@ -4,6 +4,8 @@
 #include <stdarg.h>
 uintptr_t base;
 GameBindings game = {.submit = 1};
+static bool running = true;
+bool frames_running(void) { return running; }
 void diagnostic(const char *fmt, ...) {
 }
 #define CHECK(x)                                                                                                               \
@@ -103,16 +105,7 @@ int main(int argc, char **argv) {
         release_file(file);
     }
     CHECK(!request(L"menu:/overflow", false, NULL, 0));
-    pump_files(false);
-    CHECK(!active);
-    file = request(L"menu:/queued", false, NULL, 0);
-    CHECK(file);
-    er_file *inflight = take_request(L"menu:/submitted", false, NULL, 0);
-    release_file(inflight);
-    pump_files(true);
-    CHECK(active == 2 && poll(file, 0, &bytes) == -1 && !bytes.data && !bytes.size);
-    release_file(file);
-    complete(0, inflight, NULL, 0);
+    pump_files();
     CHECK(!active);
     update_resources();
     CHECK(terrain_ready());
@@ -148,6 +141,19 @@ int main(int argc, char **argv) {
         printf("Atlas %u x %u, %zu bytes\n", read_u32(bytes.data + 16), read_u32(bytes.data + 12), bytes.size);
         release_file(images);
     }
+    CHECK(!active);
+    file = request(L"menu:/queued", false, NULL, 0);
+    CHECK(file);
+    pump_files();
+    er_file *inflight = take_request(L"menu:/submitted", false, NULL, 0);
+    release_file(inflight);
+    running = false;
+    pump_files();
+    pump_files();
+    CHECK(active == 2 && poll(file, 0, &bytes) == -1 && !bytes.data && !bytes.size);
+    CHECK(!request(L"menu:/closed", false, NULL, 0));
+    release_file(file);
+    complete(0, inflight, NULL, 0);
     CHECK(!active);
     return 0;
 }

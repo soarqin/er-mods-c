@@ -114,6 +114,19 @@ int main(void) {
     view[0x30] = 1;
     bits[0] = 0;
     CHECK(map_state(&state, NULL) && state.underground && !state.activeMasks[0]);
+    // Identical roots after respawn still invalidate the old map and flag storage.
+    begin_map_frame(false);
+    CHECK(map_state(&state, NULL));
+    uint64_t prior = state.generation;
+    put(view + 0x14, UINT32_MAX);
+    begin_map_frame(true);
+    CHECK(!map_state(&state, NULL));
+    put(view + 0x14, 0x3c343900);
+    CHECK(map_state(&state, NULL) && state.generation != prior);
+    uint8_t replacement[128] = {0x40};
+    link_ptr(node + 48, replacement);
+    begin_map_frame(true);
+    CHECK(flag(5001));
     menu[0x730] = 1;
     CHECK(!map_state(&state, NULL));
     return 0;

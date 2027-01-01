@@ -79,20 +79,20 @@ static void submit(uintptr_t sys, uintptr_t q) {
 }
 void stop_hooks(void) {
     InterlockedExchange(&stopped, 1);
+    stop_frames();
     // In-flight detours still have access to the pinned trampolines.
-    MH_DisableHook((void *)(base + scene.submit));
-    MH_DisableHook((void *)(base + scene.composite));
+    MH_DisableHook(MH_ALL_HOOKS);
 }
 bool install_hooks(void) {
     enqueue = (void *)(base + scene.enqueue);
     void *a = (void *)(base + scene.composite), *b = (void *)(base + scene.submit);
     if (MH_Initialize() != MH_OK) return false;
     if (MH_CreateHook(a, composite, (void **)&composite_original) != MH_OK ||
-        MH_CreateHook(b, submit, (void **)&submit_original) != MH_OK) {
+        MH_CreateHook(b, submit, (void **)&submit_original) != MH_OK || !create_frame_hooks()) {
         MH_Uninitialize();
         return false;
     }
-    if (MH_EnableHook(a) == MH_OK && MH_EnableHook(b) == MH_OK) return true;
+    if (MH_EnableHook(MH_ALL_HOOKS) == MH_OK) return true;
     stop_hooks();
     return false;
 }

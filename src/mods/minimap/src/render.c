@@ -122,15 +122,16 @@ void draw_map(void *unused, float w, float h) {
     if (graces) cfg.grace = !cfg.grace;
     if (landmarks) cfg.landmark = !cfg.landmark;
     er_box box = position(p, w, h);
-    AcquireSRWLockShared(&snapshot_lock);
-    if (current.valid && api->begin_panel(box)) {
+    snapshot s;
+    acquire_snapshot(&s);
+    if (s.valid && api->begin_panel(box)) {
         if (p->alpha > 0) {
-            content(p, box, &current, c);
+            content(p, box, &s, c);
             if (!c || !terrain_ready()) api->text(L"Loading map...", box.w * .5f, 24, 0, UINT_MAX);
         }
         api->end_panel(p->alpha, cfg.color, cfg.border);
     }
-    ReleaseSRWLockShared(&snapshot_lock);
+    release_snapshot();
 done:
     finish();
 }

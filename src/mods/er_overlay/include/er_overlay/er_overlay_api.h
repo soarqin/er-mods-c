@@ -6,7 +6,7 @@
 // er_overlay.dll C API v1. See ../../API.md for registration and examples.
 // Consume a sample only when map_state succeeds. The view can change between updates.
 typedef struct {
-    uint64_t generation; // Map context epoch, independent of the renderer's generation().
+    uint64_t generation; // Changes on context replacement or visibility recovery, unrelated to GPU textures.
     uint32_t rawMapId;   // Native map identifier from the view.
     int32_t mapId;       // World map ID (0 for base game, 10 for DLC in minimap).
     float x;             // x/y in native map coordinates, not viewport pixels.
@@ -18,7 +18,7 @@ typedef struct {
     float deathX;
     float deathY;
     int32_t deathMapId;
-    // Only access the native view during the update that sampled it.
+    // Borrowed only during the game_update that sampled it. Never publish to another thread.
     uintptr_t viewModel;
 } ERMapState;
 
@@ -60,12 +60,18 @@ typedef struct {
 // Direct draws below UI composite front to back. Above UI and panels draw back to front.
 typedef enum { ER_BELOW_UI, ER_ABOVE_UI } er_layer;
 typedef struct {
+    size_t size;    // Required. Set to sizeof(er_overlay_client) before subscribing.
     er_layer layer; // Selects the draw pass only.
     int priority;   // Lower runs earlier. Ties preserve registration order.
     void *user;     // Client-owned, may be NULL. Keep valid until unsubscribe returns.
-    // Supply at least one callback. Neither may change registrations.
-    // The worker targets ~60 Hz and can overlap draw. Synchronize shared data.
-    void (*update)(void *user);
+    // Supply at least one callback. None may change registrations. Synchronize
+    // shared data: game_update, worker_update and draw run on separate paths.
+    // After a verified outer game dispatch, even when hidden. Unavailable with
+    // missing game bindings or after file shutdown. Copy game data here. Never wait for
+    // the worker or renderer. delta_seconds is the game's step, possibly zero.
+    void (*game_update)(void *user, float delta_seconds);
+    // Independent ~60 Hz worker for decoding and other non-game work.
+    void (*worker_update)(void *user);
     // Render callback. width and height are viewport dimensions in pixels.
     void (*draw)(void *user, float width, float height);
 } er_overlay_client;
@@ -74,25 +80,28 @@ typedef void (*er_row_fn)(void *user, uint32_t id, const uint8_t *row, size_t si
 typedef struct {
     uint32_t api_version; // Check >= 1 and size >= sizeof(er_overlay_api_t) for this header.
     size_t size;          // API table size in bytes.
-    // Copies the descriptor. Returns a token or 0 on invalid input/allocation failure.
+    // Copies a non-NULL descriptor. Returns 0 on a size mismatch, invalid layer,
+    // missing callbacks or allocation failure. Otherwise returns a nonzero token.
     // Initialize user data before subscribing. Success does not imply the renderer is ready.
     uint64_t (*subscribe)(const er_overlay_client *client);
     // Waits for active dispatch. Call outside callbacks and DllMain before unloading.
     void (*unsubscribe)(uint64_t token);
 
-    // update only, except visible(). state is required. Optional camera receives yaw
-    // in radians (0 if unavailable). Discard both outputs on false and retry later.
+    // game_update only. state is required. Optional camera receives yaw in radians
+    // (0 if unavailable). Skip false samples, including uninitialized map IDs.
     bool (*map_state)(ERMapState *state, float *camera);
-    // update or draw. False during loading, logos, world map or invalid context.
+    // Any callback. Cached at the game tick. False during loading, logos,
+    // world map, before the first sample, after file shutdown or when the context is unavailable.
     bool (*visible)(void);
-    // Borrowed native layout. mapMask == 0 means no map bindings.
+    // Any callback. Borrowed immutable layout. mapMask == 0 means no map bindings.
     const ERGameLayout *(*layout)(void);
-    // True only for a readable, set event flag. Invalid IDs and read failures return false.
+    // game_update only. True only for a readable, set event flag.
     bool (*flag)(uint32_t id);
-    // Native PARAM group index, required callback. False may follow partial delivery.
+    // game_update only. Native PARAM group index, required callback. False may follow partial delivery.
     bool (*rows)(uint32_t group, er_row_fn fn, void *user);
 
-    // update or draw. Copies game path and names. Set decompress for DCX.
+    // Any callback. Copies game path and names. Native submission runs after
+    // game_update. No new requests after file shutdown. Set decompress for DCX.
     // NULL, 0 selects the whole file. Otherwise part i selects TPF name names[i].
     // Returns NULL if invalid or unavailable. Serialize access per request.
     er_file *(*request)(const wchar_t *path, bool decompress, const wchar_t *const *names, size_t count);
@@ -122,5 +131,5 @@ typedef struct {
     // Color is 0xAABBGGRR, as for quad().
     void (*text)(const wchar_t *, float center_x, float center_y, float size, uint32_t color);
 } er_overlay_api_t;
-// Resolve "er_overlay_api_get" with GetProcAddress. The provider owns the returned table.
+// Resolve "er_overlay_api_get" with GetProcAddress. The provider owns the table.
 typedef const er_overlay_api_t *(*er_overlay_api_get_t)(void);

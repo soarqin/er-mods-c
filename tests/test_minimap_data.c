@@ -22,13 +22,16 @@ static bool read_state(ERMapState *s, float *camera) {
     if (camera) *camera = .5f;
     return true;
 }
-static const ERGameLayout layout_data = {.mapMask = 7, .graceStride = 0x350, .graceNormalOffset = 0x348, .alternateIcons = 1};
+static const ERGameLayout layout_data = {.size = sizeof layout_data, .mapMask = 7, .graceStride = 0x350,
+                                         .graceNormalOffset = 0x348, .alternateIcons = 1};
 static const ERGameLayout *layout(void) {
     return &layout_data;
 }
 static bool flag(uint32_t id) {
     return id == 1;
 }
+static unsigned loads;
+static bool fail_batch;
 static bool rows(uint32_t group, er_row_fn fn, void *ctx) {
     if (group == 43) {
         er_bonfire_warp_param_t g = {.eventflagId = 1, .iconId = 2, .dispMask00 = 1, .areaNo = 60, .gridXNo = 1, .posZ = 10};
@@ -46,16 +49,24 @@ static bool rows(uint32_t group, er_row_fn fn, void *ctx) {
         fn(ctx, 80001, (void *)&p, sizeof p);
         p.distViewEventFlagId = 2;
         fn(ctx, 80002, (void *)&p, sizeof p);
+        if (fail_batch) return false;
     }
     return true;
 }
 void update_resources(void) {
+    loads++;
 }
 void update_runtime(const MfgMapAPI *b) {
 }
 static const er_overlay_api_t mock = {
     .layout = layout, .flag = flag, .rows = rows, .map_state = read_state, .visible = visible};
 const er_overlay_api_t *api = &mock;
+static snapshot current;
+static void tick(void) {
+    update_map(NULL, 0);
+    acquire_snapshot(&current);
+    release_snapshot();
+}
 int main(void) {
     state.viewModel = (uintptr_t)view;
     uint64_t one = 1;
@@ -75,21 +86,36 @@ int main(void) {
     save[8] = 1;
     uintptr_t addr = (uintptr_t)save;
     memcpy(view + 0x338, &addr, 8);
-    update_map(NULL);
+    tick();
+    CHECK(!loads && !current.state.viewModel);
+    load_map_resources(NULL);
+    CHECK(loads == 1);
     CHECK(current.valid && current.map == 0 && current.placed == 1 && current.saved[0].icon == 3);
     CHECK(current.count == 3 && current.items[0].group == WARP && current.items[0].x == 612 && current.items[0].y == 180);
     CHECK(current.items[1].id == 80001 && current.items[1].icon == 77 && current.items[2].cleared);
     save[8] = 2;
-    update_map(NULL);
+    tick();
     CHECK(!current.placed);
     state.underground = 1;
-    update_map(NULL);
+    tick();
     CHECK(current.valid && current.map == 1 && current.count == 2);
+    snapshot held;
+    acquire_snapshot(&held);
+    state.generation++;
+    fail_batch = true;
+    update_map(NULL, 0);
+    CHECK(held.count == 2 && held.items[0].id == 80001);
+    release_snapshot();
+    tick();
+    CHECK(current.valid && !current.count && !current.items);
+    fail_batch = false;
     state.mapId = 10;
-    update_map(NULL);
+    tick();
     CHECK(current.valid && current.map == 2 && !current.count);
     show = false;
-    update_map(NULL);
+    tick();
+    load_map_resources(NULL);
+    CHECK(loads == 1);
     CHECK(!current.valid && !current.items);
     return 0;
 }

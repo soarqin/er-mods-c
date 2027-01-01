@@ -4,8 +4,23 @@
 _Static_assert(sizeof(er_bonfire_warp_param_t) == 236, "grace layout");
 _Static_assert(sizeof(er_world_map_point_param_t) == 256, "point layout");
 
-SRWLOCK snapshot_lock = SRWLOCK_INIT;
-snapshot current;
+static SRWLOCK snapshot_lock = SRWLOCK_INIT;
+static snapshot current;
+// Draw callbacks are serialized. Only the marker array needs to outlive the copy.
+static marker *drawing;
+void acquire_snapshot(snapshot *s) {
+    AcquireSRWLockExclusive(&snapshot_lock);
+    *s = current;
+    drawing = s->items;
+    ReleaseSRWLockExclusive(&snapshot_lock);
+}
+void release_snapshot(void) {
+    AcquireSRWLockExclusive(&snapshot_lock);
+    marker *old = drawing != current.items ? drawing : NULL;
+    drawing = NULL;
+    ReleaseSRWLockExclusive(&snapshot_lock);
+    free(old);
+}
 typedef struct {
     int32_t id;
     float x, y;
@@ -14,26 +29,21 @@ typedef struct {
 } record;
 _Static_assert(sizeof(record) == 16, "marker record");
 static void saved(snapshot *s, bool memo) {
-    uintptr_t slot = s->state.viewModel + (memo ? 0x378 : 0x338), save = ptr(slot);
+    uintptr_t save = ptr(s->state.viewModel + (memo ? 0x378 : 0x338));
     struct {
         uintptr_t records;
         uint64_t capacity;
-    } first, after;
-    uint64_t count, last;
-    record a[100], b[100];
-    if (!save || !READ(save + 8, first) || !first.capacity || first.capacity > (memo ? 100 : 10) || !READ(save + 64, count) ||
-        count > first.capacity)
-        return;
-    size_t bytes = first.capacity * sizeof(record);
-    if (!copy_at(first.records, a, bytes) || !copy_at(first.records, b, bytes) || !READ(save + 8, after) ||
-        !READ(save + 64, last) || ptr(slot) != save || memcmp(&first, &after, sizeof first) || count != last ||
-        memcmp(a, b, bytes))
+    } table;
+    uint64_t count;
+    record a[100];
+    if (!save || !READ(save + 8, table) || !table.capacity || table.capacity > (memo ? 100 : 10) || !READ(save + 64, count) ||
+        count > table.capacity || !copy_at(table.records, a, table.capacity * sizeof(record)))
         return;
     unsigned live = 0;
-    for (unsigned i = 0; i < first.capacity; i++)
+    for (unsigned i = 0; i < table.capacity; i++)
         live += a[i].id >= 0;
     if (live != count) return;
-    for (unsigned i = 0; i < first.capacity && (memo || i < 5) && s->placed < _countof(s->saved); i++) {
+    for (unsigned i = 0; i < table.capacity && (memo || i < 5) && s->placed < _countof(s->saved); i++) {
         record p = a[i];
         if (p.id < 0 || !isfinite(p.x) || !isfinite(p.y) || !p.icon || p.icon > (memo ? 10 : 1) ||
             p.map != (s->map == 2 ? 10 : s->map))
@@ -179,10 +189,20 @@ static void point(void *user, uint32_t id, const uint8_t *p, size_t bytes) {
     else
         append(c, m, raw_map(row.areaNo, row.gridXNo, row.gridZNo), row.posX, row.posZ);
 }
-static void goblins(collection *c) {
-    static const MfgMapAPI *bridge;
+static void *volatile runtime_api;
+void load_map_resources(void *user) {
+    (void)user;
     static uint64_t retry;
-    if (!bridge && GetTickCount64() >= retry) {
+    const ERGameLayout *l = api->layout();
+    if (l->size < sizeof *l || !l->mapMask) {
+        static bool reported;
+        if (!reported) diagnostic("Native map bindings unavailable\n");
+        reported = true;
+        return;
+    }
+    if (!api->visible()) return;
+    update_resources();
+    if (cfg.others && !InterlockedCompareExchangePointer(&runtime_api, NULL, NULL) && GetTickCount64() >= retry) {
         retry = GetTickCount64() + 1000;
         HMODULE module;
         if (!GetModuleHandleExW(0, L"MapForGoblins.dll", &module)) return;
@@ -194,9 +214,12 @@ static void goblins(collection *c) {
             FreeLibrary(module);
             return;
         }
-        bridge = b;
         update_runtime(b);
+        InterlockedExchangePointer(&runtime_api, (void *)b);
     }
+}
+static void goblins(collection *c) {
+    const MfgMapAPI *bridge = InterlockedCompareExchangePointer(&runtime_api, NULL, NULL);
     const MfgMapPoint *points = NULL;
     uint32_t count;
     if (!bridge || bridge->view_points(c->s->map, &points, &count) != MFG_MAP_OK || count > MFG_MAP_MAX_POINTS || !points)
@@ -235,11 +258,18 @@ static void collect(snapshot *s) {
             if (c.graces && copy_at(start, c.graces, bytes)) c.bytes = bytes;
         }
     }
-    api->rows(141, common, &c);
-    api->rows(43, grace, &c);
+    bool ok = api->rows(141, common, &c) && api->rows(43, grace, &c);
     free(c.graces);
     size_t first = s->count;
-    api->rows(87, point, &c);
+    if (!ok || !api->rows(87, point, &c)) {
+        // A failed read may already have delivered some rows. Keep the terrain,
+        // discard this batch and retry on the next marker refresh.
+        free(s->items);
+        s->items = NULL;
+        s->count = 0;
+        s->home = false;
+        return;
+    }
     if (s->count > first + 1) qsort(s->items + first, s->count - first, sizeof(marker), reverse_id);
     if (cfg.others && !s->home) goblins(&c);
 }
@@ -247,18 +277,15 @@ static bool same(const ERMapState *a, const ERMapState *b) {
     return a->generation == b->generation && a->mapId == b->mapId && a->underground == b->underground &&
            a->rawMapId == b->rawMapId;
 }
-void update_map(void *user) {
+void update_map(void *user, float seconds) {
+    (void)user;
+    (void)seconds;
     static uint64_t refresh;
     snapshot s = {0};
-    static bool reported;
-    if (!api->layout()->mapMask && !reported) {
-        diagnostic("Native map bindings unavailable\n");
-        reported = true;
-    }
-    if (api->visible() && api->map_state(&s.state, &s.camera)) {
-        update_resources();
+    const ERGameLayout *l = api->layout();
+    if (l->size >= sizeof *l && api->visible() && api->map_state(&s.state, &s.camera)) {
         s.map = s.state.mapId == 10 ? 2 : s.state.mapId == 0 ? !!s.state.underground : -1;
-        if (s.map >= 0 && !(api->layout()->mapMask & (1u << s.map))) s.map = -1;
+        if (s.map >= 0 && !(l->mapMask & (1u << s.map))) s.map = -1;
         if (s.map >= 0) {
             if (s.state.generation != current.state.generation) memset(cache, 0, sizeof cache);
             if (GetTickCount64() >= refresh || !current.valid || !same(&current.state, &s.state)) {
@@ -273,15 +300,14 @@ void update_map(void *user) {
             if (cfg.beacon) saved(&s, false);
             if (cfg.others) saved(&s, true);
         }
-        ERMapState after;
-        s.valid = api->map_state(&after, NULL) && same(&after, &s.state);
+        s.valid = true;
     }
     // Never publish a live view pointer to the render thread. The generation
     // changes when the view or player changes.
     s.state.viewModel = 0;
     AcquireSRWLockExclusive(&snapshot_lock);
-    marker *old = current.items;
+    marker *old = current.items != drawing && current.items != s.items ? current.items : NULL;
     current = s;
     ReleaseSRWLockExclusive(&snapshot_lock);
-    if (old != s.items) free(old);
+    free(old);
 }

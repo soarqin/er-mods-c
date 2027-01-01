@@ -39,6 +39,13 @@ target_link_libraries(test_overlay_scan PRIVATE process er_overlay::headers)
 add_test(NAME overlay_scan_invalid COMMAND test_overlay_scan)
 
 set(MAP_SRC ${CMAKE_SOURCE_DIR}/src/mods/minimap/src)
+# Explicit offline playtest only. Never include this DLL in normal builds or releases.
+add_library(overlay_probe SHARED EXCLUDE_FROM_ALL overlay_probe/probe.c
+    ${OVERLAY_SRC}/scan.c ${OVERLAY_SRC}/state.c ${OVERLAY_SRC}/files.c ${MAP_SRC}/data.c)
+target_include_directories(overlay_probe PRIVATE ${CMAKE_SOURCE_DIR}/src ${OVERLAY_SRC} ${MAP_SRC} overlay_probe)
+target_compile_definitions(overlay_probe PRIVATE ER_OVERLAY_PROBE)
+target_link_libraries(overlay_probe PRIVATE er_overlay::headers er_param::headers minhook process bcrypt)
+set_target_properties(overlay_probe PROPERTIES PREFIX "")
 add_executable(test_minimap test_minimap.c ${MAP_SRC}/assets.c ${MAP_SRC}/gfx.c ${MAP_SRC}/settings.c)
 target_include_directories(test_minimap PRIVATE ${MAP_SRC})
 target_link_libraries(test_minimap PRIVATE er_overlay::headers)
@@ -70,3 +77,8 @@ add_executable(test_overlay_state test_overlay_state.c ${OVERLAY_SRC}/state.c)
 target_include_directories(test_overlay_state PRIVATE ${OVERLAY_SRC})
 target_link_libraries(test_overlay_state PRIVATE er_overlay::headers)
 add_test(NAME overlay_state COMMAND test_overlay_state)
+
+add_executable(test_overlay_frame test_overlay_frame.c)
+target_include_directories(test_overlay_frame PRIVATE ${CMAKE_SOURCE_DIR}/src ${OVERLAY_SRC})
+target_link_libraries(test_overlay_frame PRIVATE er_overlay::headers minhook)
+add_test(NAME overlay_frame COMMAND test_overlay_frame)

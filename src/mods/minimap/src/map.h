@@ -53,9 +53,10 @@ typedef struct {
     marker saved[105];
     unsigned placed;
 } snapshot;
-void update_map(void *);
-extern SRWLOCK snapshot_lock;
-extern snapshot current;
+void update_map(void *, float);
+void load_map_resources(void *);
+void acquire_snapshot(snapshot *);
+void release_snapshot(void);
 enum { HOME = 4097, ARROW, DEATH, HOST, BEARING, CLEARED, PIN, STAMP };
 typedef struct {
     float a, b, c, d, x, y;

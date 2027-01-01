@@ -11,6 +11,7 @@
 ```c
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <wchar.h>
 #include <er_overlay/er_overlay_api.h>
 
 static const er_overlay_api_t *overlay;
@@ -30,7 +31,7 @@ bool start_overlay(void) {
     const er_overlay_api_t *api = get ? get() : NULL;
     if (!api || api->api_version < 1 || api->size < sizeof *api) return false;
     overlay = api;
-    er_overlay_client client = {.layer = ER_ABOVE_UI, .draw = draw};
+    er_overlay_client client = {.size = sizeof client, .layer = ER_ABOVE_UI, .draw = draw};
     token = overlay->subscribe(&client);
     return token != 0;
 }
@@ -42,52 +43,78 @@ void stop_overlay(void) {
 }
 ```
 
-`er_overlay_api_get` 的类型是 `er_overlay_api_get_t`，无参数，返回提供方持有的 `const er_overlay_api_t *`。先检查版本和表的字节数，再读函数指针。`GetModuleHandleW` 找不到模块时，可在工作线程限时重试。订阅成功仅表示注册已记录。若一直没有回调，打开 `er_overlay.ini` 的 `[common] console=true`，重启后检查是否出现 `UI_SCENE ready` 或扫描、挂钩错误。配置的卸载键会停止提供方，重新启用需重启游戏。
+`er_overlay_api_get` 的类型是 `er_overlay_api_get_t`，无参数，返回提供方持有的 `const er_overlay_api_t *`。确认 `api_version >= 1` 且 `size >= sizeof(er_overlay_api_t)` 后再读函数指针。`GetModuleHandleW` 找不到模块时，可在工作线程限时重试。订阅成功仅表示注册已记录。若一直没有回调，打开 `er_overlay.ini` 的 `[common] console=true`，重启后检查是否出现 `UI_SCENE ready` 或扫描、挂钩错误。配置的卸载键会停止提供方，重新启用需重启游戏。
 
 ## 注册与线程
 
-`uint64_t subscribe(const er_overlay_client *client)` 复制描述符，返回非零令牌。描述符为空、两个回调都为空、图层无效或分配失败时返回 0。多个订阅分别保存令牌。
+`uint64_t subscribe(const er_overlay_client *client)` 复制描述符，返回非零令牌。描述符为空、大小不匹配、三个回调都为空、图层无效或分配失败时返回 0。多个订阅分别保存令牌。
 
 | 描述符字段 | 使用方式 |
 | --- | --- |
+| `size_t size` | 必填，设为 `sizeof(er_overlay_client)`。 |
 | `er_layer layer` | `ER_BELOW_UI` 在原生 UI 下，`ER_ABOVE_UI` 在其上。只影响绘制。 |
-| `int priority` | 小值先执行，相同值按注册顺序执行。`update` 按全局顺序，`draw` 按所在层的顺序。 |
+| `int priority` | 小值先执行，相同值按注册顺序执行。两种更新回调各自按全局顺序执行，`draw` 按所在层的顺序。 |
 | `void *user` | 原样传给回调，可为 `NULL`。提供方不复制指向的对象。订阅前完成初始化，退订返回后才可销毁。 |
-| `void update(void *user)` | 可选。工作线程目标约 60 Hz，耗时操作会延迟其他客户端和文件请求。 |
+| `void game_update(void *user, float delta_seconds)` | 可选。游戏调度线程完成最外层任务并等待并行队列后调用。参数为游戏步长（秒），可能为 0。即使地图不可见也会调用。重入、未确认完成的调度以及文件系统关闭后不会采样。 |
+| `void worker_update(void *user)` | 可选。独立工作线程目标约 60 Hz，负责文件轮询、解压和资源解析。 |
 | `void draw(void *user, float width, float height)` | 可选。渲染线程传入视口宽高，单位为像素。不能假定每次更新对应一次绘制。 |
 
-`update` 和 `draw` 可能同时执行。建议在 `update` 准备数据，用短锁交换快照，`draw` 复制快照后解锁再绘制。不要把 `viewModel` 或行指针传给渲染线程。
+三个回调可能同时执行。建议在 `game_update` 复制必要数据，用短锁交换快照。不要等待绘制线程或文件完成，也不要把 `viewModel` 或行指针传给其他回调。游戏调度入口验证失败时，可能只有后台和绘制回调可用。可在 `worker_update` 中检查布局大小和 `mapMask`。布局过小或 `mapMask` 为 0 时跳过地图功能。
 
 | 调用位置 | 可用成员 |
 | --- | --- |
 | 回调和 `DllMain` 之外 | `subscribe`、`unsubscribe` |
-| 仅 `update` | `map_state`、`layout`、`flag`、`rows` |
-| `update` 或 `draw` | `visible`、`request`、`poll`、`release` |
+| 仅 `game_update` | `map_state`、`flag`、`rows`，在其他位置调用返回 `false` |
+| 任一回调 | `visible`、`layout`、`request`、`poll`、`release` |
 | 仅 `draw` | `generation`、`dds`、`rgba`、`retire`、`quad`、`begin_panel`、`end_panel`、`key`、`text` |
 
 `void unsubscribe(uint64_t token)` 等待当前回调分发结束，再移除指定订阅。找不到令牌时无操作。**禁止在回调中注册或退订**，包括 `rows` 的行回调。退订时也不要持有回调需要的锁，否则会死锁。退订不会替客户端释放文件或纹理。有持久资源时，先通知相应回调执行清理，确认完成后再退订。
 
 ## 读取游戏状态
 
-- `bool visible(void)` 在地图上下文稳定且适合显示时返回 `true`。加载画面、启动标志、打开世界地图或读取失败时返回 `false`。提供方不会自动跳过绘制。要跟随游戏隐藏，主动在 `draw` 中判断。
+要把开头的「Ready」改成当前地图 ID，可把下面两个函数放在 `start_overlay` 之前，保留原有描述符的 `size` 和 `layer`，改用 `.game_update = sample_id, .draw = draw_id`。这里用原子操作传递单个整数。结构体快照需要另行同步。
+
+```c
+static LONG map_id = -1;
+
+void sample_id(void *user, float delta_seconds) {
+    (void)user;
+    (void)delta_seconds;
+    ERMapState state;
+    LONG id = overlay->visible() && overlay->map_state(&state, NULL) ? state.mapId : -1;
+    InterlockedExchange(&map_id, id);
+}
+
+void draw_id(void *user, float width, float height) {
+    (void)user;
+    (void)height;
+    LONG id = InterlockedCompareExchange(&map_id, 0, 0);
+    if (id < 0 || !overlay->visible()) return;
+    wchar_t label[32];
+    swprintf(label, 32, L"Map %ld", id);
+    overlay->text(label, width * 0.5f, 40, 0, 0xffffffffu);
+}
+```
+
+- `bool visible(void)` 返回逻辑帧缓存的可见性。首次采样前、加载画面、启动标志、打开世界地图、文件系统关闭后或上下文读取失败时返回 `false`。提供方不会自动跳过绘制。要跟随游戏隐藏，主动在 `draw` 中判断。
 - `const ERGameLayout *layout(void)` 返回借用的布局。读取其余成员前检查 `size >= sizeof(ERGameLayout)`。`mapMask` 为 0 时跳过地图功能，位 0、1、2 分别表示支持 M00（地表）、M01（地下）、M10（DLC）。`menuOwnerOffset`、`ownerViewOffset`、`menuInfoOffset`、`screenStateOffset` 是原生对象的字节偏移。`graceStride` 和 `graceNormalOffset` 是赐福记录步长和记录内标志偏移，单位为字节。`alternateIcons` 非零时支持备用图标字段。
-- `bool map_state(ERMapState *state, float *camera)` 要求 `state` 非空。`camera` 可传 `NULL`，否则接收以弧度表示的相机偏航角，相机不可用时写 0。返回 `false` 时丢弃两个输出，下一次更新再试。
+- `bool map_state(ERMapState *state, float *camera)` 要求 `state` 非空。`camera` 可传 `NULL`，否则接收以弧度表示的相机偏航角，相机不可用时写 0。地图 ID 尚未初始化（`rawMapId == UINT32_MAX`）时也会返回 `false`。失败时丢弃两个输出，下一次更新再试。
 - `bool flag(uint32_t id)` 只在事件标志可读且已设置时返回 `true`。未设置、读取失败、ID 为 0 或 `UINT32_MAX` 都返回 `false`。
 
 | `ERMapState` 字段 | 含义 |
 | --- | --- |
-| `generation` | 视图、玩家、事件管理器或地图碎片表变化时更新。可用于丢弃旧地图缓存，和纹理代数无关。 |
+| `generation` | 视图、玩家、事件管理器或地图碎片表变化以及从不可见状态恢复时更新。即使重建后地址相同，也应丢弃旧地图缓存。与纹理代次无关。 |
 | `rawMapId`、`mapId`、`underground` | 原始标识、世界地图 ID、地下标志。仓库的 minimap 将 `mapId == 0` 按地下标志分为地表和地下，将 `mapId == 10` 视为 DLC。 |
 | `x`、`y`、`oriDeg` | 原生地图坐标和玩家朝向。坐标需要转换为屏幕像素，朝向单位是度。 |
 | `activeMasks[3]` | M00、M01、M10 的已解锁碎片位图。碎片行 ID 除以 100 的商是层号 0、1、10，余数是位号，只使用 0 到 31。 |
 | `deathValid`、`deathX`、`deathY`、`deathMapId` | 仅在 `deathValid` 为真时使用死亡位置及其地图 ID。 |
-| `viewModel` | 借用的原生视图地址，只在采样它的本次 `update` 中使用。 |
+| `viewModel` | 借用的原生视图地址，只在采样它的本次 `game_update` 中使用。 |
 
 ### 按组遍历 PARAM
 
 `bool rows(uint32_t group, er_row_fn fn, void *user)` 接收游戏仓库组索引，范围为 `0 <= group < layout()->repositoryGroups`。例如 88 是地图碎片组。`fn` 必填，`user` 可为空。行回调同步收到行 ID、借用的字节指针和可读字节数。检查长度后复制所需数据，行回调返回后指针失效。表缺失、为空、格式不支持或读取失败都可能返回 `false`，此时可能已收到部分行，不能发布这批结果。
 
-下面的函数可与开头的示例放在同一源文件，在 `update` 中调用 `count_pieces(&count)`。把更新函数填入 `client.update` 即可启用工作线程回调。
+下面的函数可与开头的示例放在同一源文件，在 `game_update` 中调用 `count_pieces(&count)`。只有整批读取成功时才使用输出。避免每帧遍历整表。
 
 ```c
 static void count_row(void *user, uint32_t id, const uint8_t *row, size_t size) {
@@ -111,7 +138,9 @@ bool count_pieces(uint32_t *out) {
 3. 在后续回调中调用 `int poll(er_file *file, size_t part, er_bytes *out)`。`out` 必填。返回 0 时下次再试，禁止在回调内循环等待。返回 1 时 `out->data` 指向 `out->size` 字节。返回 -1 表示参数错误、读取失败或该分片不可用。按名称读取时，各分片可能有不同结果。
 4. 所有分片使用完毕、失败或提前放弃时，调用一次 `void release(er_file *file)`。所有借用的字节随即失效。同一请求的轮询、数据使用和释放需串行执行，最简单的做法是全部交给同一个回调。
 
-下面的函数在 `update` 中逐次调用，返回 0 表示继续等待，1 表示已取得文件长度，-1 表示失败。得到最终结果后停止调用，否则会发起新请求。若提前退出，在同一回调中释放非空的 `pending` 并清零。
+提供方在 `game_update` 分发后向游戏提交请求。停止或游戏文件系统关闭时，未提交请求会失败，后续 `request` 返回 `NULL`。已经提交的请求仍可能异步完成。
+
+下面的函数在 `worker_update` 中逐次调用，返回 0 表示继续等待，1 表示已取得文件长度，-1 表示失败。得到最终结果后停止调用，否则会发起新请求。若提前退出，在同一回调中释放非空的 `pending` 并清零。
 
 ```c
 static er_file *pending;

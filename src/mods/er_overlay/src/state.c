@@ -44,11 +44,6 @@ static bool readMapContext(MapContext *ctx) {
     ctx->player = ptr(ctx->gameData + 0x58);
     return ctx->view && ctx->player;
 }
-static bool mapContextUnchanged(const MapContext *ctx) {
-    MapContext after;
-    return readMapContext(&after) && ctx->menu == after.menu && ctx->owner == after.owner && ctx->view == after.view &&
-           ctx->gameData == after.gameData && ctx->player == after.player;
-}
 
 static bool readWorldMapView(uintptr_t view, ERMapState *state) {
     state->deathValid = false;
@@ -59,6 +54,9 @@ static bool readWorldMapView(uintptr_t view, ERMapState *state) {
     if (!view || !READ(view + 0x24, location) || !READ(view + 0x14, raw) || !READ(view + 0xA9, valid) ||
         !READ(view + 0xAC, death) || !isfinite(location.x) || !isfinite(location.y) || !isfinite(location.angle))
         return false;
+    // Immediately after loading, the new view can be visible for one tick
+    // before the game assigns its first real map ID.
+    if (raw == UINT32_MAX) return false;
     state->rawMapId = raw;
     state->mapId = location.map;
     state->x = location.x;
@@ -102,8 +100,7 @@ bool visible(void) {
         if (!READ(menu + ROOTS + i * sizeof(uintptr_t), root)) return false;
         if (!root || !type_matches(root, ".?AVLogoMenu@@", &matches, false) || matches) return false;
     }
-    // Publishing/replacing the UI can race these independent reads.
-    return mapContextUnchanged(&ctx);
+    return true;
 }
 static bool categoryStorage(uintptr_t manager, uint32_t category, uintptr_t *result) {
     *result = 0;
@@ -222,14 +219,21 @@ typedef struct {
 static category cache[1024];
 static uintptr_t flags;
 static uint32_t divisor;
-static uint64_t flags_refresh;
+static uintptr_t cached_view;
+
+// Called once per completed game tick, including ticks with no map clients.
+// A respawn can free and recreate the view at exactly the same address.
+void begin_map_frame(bool available) {
+    static bool was_visible;
+    flags = 0;
+    if (available && !was_visible) cached_view = 0;
+    was_visible = available;
+}
 static bool reset_flags(uintptr_t manager) {
-    flags = manager;
-    divisor = 0;
-    flags_refresh = 0;
-    memset(cache, 0, sizeof cache);
+    flags = 0;
     if (!manager || !READ(manager + 0x1c, divisor) || !divisor) return false;
-    flags_refresh = GetTickCount64() + 200;
+    memset(cache, 0, sizeof cache);
+    flags = manager;
     return true;
 }
 static bool event(uint32_t id, bool *v) {
@@ -252,7 +256,7 @@ bool flag(uint32_t id) {
         flags = 0;
         return false;
     }
-    if ((cur != flags || GetTickCount64() >= flags_refresh) && !reset_flags(cur)) return false;
+    if (cur != flags && !reset_flags(cur)) return false;
     bool v;
     return event(id, &v) && v;
 }
@@ -270,7 +274,7 @@ static void piece(void *ctx, uint32_t id, const uint8_t *row, size_t n) {
 }
 bool map_state(ERMapState *s, float *angle) {
     static uint64_t epoch, refresh;
-    static uintptr_t view, player, pieces, prior_manager;
+    static uintptr_t player, pieces, prior_manager;
     static uint8_t reveal;
     static progress p;
     MapContext ctx;
@@ -279,16 +283,16 @@ bool map_state(ERMapState *s, float *angle) {
     bool ok = readMapContext(&ctx);
     uintptr_t manager = ptr(base + game.eventFlags), t = table(88);
     uint8_t r;
-    if (ctx.view != view || ctx.player != player || manager != prior_manager || pieces != t) {
-        view = ctx.view;
+    if (ctx.view != cached_view || ctx.player != player || manager != prior_manager || pieces != t) {
+        cached_view = ctx.view;
         player = ctx.player;
         prior_manager = manager;
         pieces = t;
         epoch++;
         refresh = 0;
-        flags_refresh = 0;
+        flags = 0;
     }
-    if (!ok || !readWorldMapView(view, s) || !READ(base + game.reveal, r)) return false;
+    if (!ok || !readWorldMapView(ctx.view, s) || !READ(base + game.reveal, r)) return false;
     uint64_t now = GetTickCount64();
     if (now >= refresh || r != reveal) {
         refresh = 0;
@@ -310,5 +314,5 @@ bool map_state(ERMapState *s, float *angle) {
         float yaw[3];
         *angle = cam && READ(cam + 0x10, yaw) && isfinite(yaw[0]) && isfinite(yaw[2]) ? atan2f(yaw[2], yaw[0]) : 0;
     }
-    return mapContextUnchanged(&ctx) && ptr(base + game.eventFlags) == manager && table(88) == t;
+    return true;
 }

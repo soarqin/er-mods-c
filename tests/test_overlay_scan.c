@@ -18,8 +18,10 @@ int wmain(int argc, wchar_t **argv) {
         if (!p) return 4;
         IMAGE_NT_HEADERS64 *h = (void *)(p + ((IMAGE_DOS_HEADER *)p)->e_lfanew);
         const char *err = overlay_scan(p, h->OptionalHeader.SizeOfImage, h->OptionalHeader.ImageBase, &s, &g);
-        printf("%ls %s scene=%x composite=%x file=%x menu=%x owner=%x view=%x mask=%x\n", argv[i], err ? err : "ok", s.submit,
-               s.composite, g.submit, g.menu, g.layout.menuOwnerOffset, g.layout.ownerViewOffset, g.layout.mapMask);
+        printf("%ls %s scene=%x composite=%x file=%x menu=%x owner=%x view=%x mask=%x "
+               "scheduler=%x join=%x joined=%x finish=%x\n", argv[i], err ? err : "ok", s.submit,
+               s.composite, g.submit, g.menu, g.layout.menuOwnerOffset, g.layout.ownerViewOffset, g.layout.mapMask,
+               g.scheduler, g.join, g.joined, g.fileFinish);
         fflush(stdout);
         if (err) failed++;
         UnmapViewOfFile(p);
