@@ -11,6 +11,8 @@ static inline char *er_overlay_trim_(char *s) {
 }
 
 #define ER_KEY_IS(a, b) (!_stricmp(a, b))
+// Parse a case-insensitive chord such as "CTRL+M" for api->key().
+// NULL, empty, unrecognized (including "NONE") or >=128 bytes yields 0 (disabled).
 static inline unsigned er_overlay_chord(const char *name) {
     char buffer[128];
     if (!name || strlen(name) >= sizeof buffer) return 0;

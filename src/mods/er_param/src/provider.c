@@ -115,6 +115,8 @@ static void provider_off_param_loaded(void (*cb)(void *userp), void *userp) {
     LeaveCriticalSection(&observers_lock);
 }
 
+/* Preserve the v1/v2 prefixes. Keep the public header and ../API.md in
+ * sync with the version, bindings and callback semantics below. */
 static const er_param_api_t g_api = {
     .api_version = 3,
     .find_table = provider_find_table,
@@ -186,6 +188,8 @@ static DWORD WINAPI param_thread(LPVOID arg) {
     observer_t *snapshot = NULL;
     int snap_count = 0;
     EnterCriticalSection(&observers_lock);
+    /* Late registrations can now run inline, even before apply_cursor_speed.
+     * off_param_loaded cannot reach the detached snapshot after unlock. */
     param_loaded = true;
     snap_count = observers_count;
     if (snap_count > 0) {

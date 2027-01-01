@@ -3,16 +3,18 @@
 #include <stdint.h>
 #include <stddef.h>
 
+// er_overlay.dll C API v1. See ../../API.md for registration and examples.
+// Consume a sample only when map_state succeeds. The view can change between updates.
 typedef struct {
-    uint64_t generation;
-    uint32_t rawMapId;
-    int32_t mapId;
-    float x;
+    uint64_t generation; // Map context epoch, independent of the renderer's generation().
+    uint32_t rawMapId;   // Native map identifier from the view.
+    int32_t mapId;       // World map ID (0 for base game, 10 for DLC in minimap).
+    float x;             // x/y in native map coordinates, not viewport pixels.
     float y;
-    int32_t underground;
-    float oriDeg;
-    uint32_t activeMasks[3];
-    bool deathValid;
+    int32_t underground; // 0 or 1.
+    float oriDeg;        // Player heading in degrees.
+    uint32_t activeMasks[3]; // Revealed pieces for M00, M01, M10, in that order.
+    bool deathValid;     // Only then use deathX, deathY and deathMapId.
     float deathX;
     float deathY;
     int32_t deathMapId;
@@ -22,76 +24,103 @@ typedef struct {
 
 // CPU layout validated at startup. A zero mapMask indicates unavailable map bindings.
 typedef struct {
-    uint32_t size;
+    uint32_t size; // Layout size in bytes. Check before reading the remaining fields.
+    // Native byte offsets: menu -> owner -> view, menu -> info / screen state.
     uint32_t menuOwnerOffset;
     uint32_t ownerViewOffset;
     uint32_t menuInfoOffset;
     uint32_t screenStateOffset;
-    uint32_t graceStride;
-    uint32_t graceNormalOffset;
-    uint32_t alternateIcons;
+    uint32_t graceStride;       // Bytes per native grace record.
+    uint32_t graceNormalOffset; // Normal variant flag within that record, in bytes.
+    uint32_t alternateIcons;    // Nonzero if alternate icon fields are available.
     uint32_t mapMask; // Bit 0: M00/m60, bit 1: M01, bit 2: M10/m61.
-    uint32_t repositoryGroups;
+    uint32_t repositoryGroups; // Exclusive upper bound for rows(group, ...).
 } ERGameLayout;
 
-typedef struct er_file er_file;
-typedef struct er_texture er_texture;
+typedef struct er_file er_file;       // Release once with release().
+typedef struct er_texture er_texture; // Retire in draw while its generation is current.
 typedef struct {
     const uint8_t *data;
-    size_t size;
+    size_t size; // Byte count. poll() lends data until release().
 } er_bytes;
 typedef struct {
+    // Top-left screen position, dimensions and corner radius, all in pixels.
     float x, y, w, h, radius;
 } er_box;
 typedef struct {
-    // Origin and two edge vectors in pixels. UVs normalized. Colors are ABGR.
+    // Pixel origin and two edge vectors. +x right, +y down.
     float x, y, ax, ay, bx, by;
+    // Normalized UV origin and spans. Use (0, 0, 1, 1) for the entire texture.
     float u, v, du, dv;
-    uint32_t color;
-    float radius, stroke;
-    // Optional 4 multipliers followed by 4 normalized offsets (RGBA).
+    uint32_t color; // Straight-alpha 0xAABBGGRR tint. White preserves the texture.
+    float radius, stroke; // Corner radius and inner stroke width in pixels. Zero stroke fills.
+    // NULL for identity, else 4 RGBA multipliers then 4 normalized offsets, copied by quad().
     const float *transform;
 } er_quad;
+// Direct draws below UI composite front to back. Above UI and panels draw back to front.
 typedef enum { ER_BELOW_UI, ER_ABOVE_UI } er_layer;
 typedef struct {
-    er_layer layer;
-    int priority;
-    void *user;
-    // 60 Hz worker. May overlap draw. Neither callback may change registrations.
+    er_layer layer; // Selects the draw pass only.
+    int priority;   // Lower runs earlier. Ties preserve registration order.
+    void *user;     // Client-owned, may be NULL. Keep valid until unsubscribe returns.
+    // Supply at least one callback. Neither may change registrations.
+    // The worker targets ~60 Hz and can overlap draw. Synchronize shared data.
     void (*update)(void *user);
+    // Render callback. width and height are viewport dimensions in pixels.
     void (*draw)(void *user, float width, float height);
 } er_overlay_client;
+// Synchronous within rows(). Check size in bytes before reading. Copy anything needed later.
 typedef void (*er_row_fn)(void *user, uint32_t id, const uint8_t *row, size_t size);
 typedef struct {
-    uint32_t api_version;
-    size_t size;
-    // Client descriptor copied. Unregister outside DllMain before unloading code.
+    uint32_t api_version; // Check >= 1 and size >= sizeof(er_overlay_api_t) for this header.
+    size_t size;          // API table size in bytes.
+    // Copies the descriptor. Returns a token or 0 on invalid input/allocation failure.
+    // Initialize user data before subscribing. Success does not imply the renderer is ready.
     uint64_t (*subscribe)(const er_overlay_client *client);
+    // Waits for active dispatch. Call outside callbacks and DllMain before unloading.
     void (*unsubscribe)(uint64_t token);
 
-    // Worker callbacks only, except visible() which is also safe during draw.
-    // Row data is borrowed just for the row callback. Groups use native PARAM indices.
+    // update only, except visible(). state is required. Optional camera receives yaw
+    // in radians (0 if unavailable). Discard both outputs on false and retry later.
     bool (*map_state)(ERMapState *state, float *camera);
+    // update or draw. False during loading, logos, world map or invalid context.
     bool (*visible)(void);
+    // Borrowed native layout. mapMask == 0 means no map bindings.
     const ERGameLayout *(*layout)(void);
+    // True only for a readable, set event flag. Invalid IDs and read failures return false.
     bool (*flag)(uint32_t id);
+    // Native PARAM group index, required callback. False may follow partial delivery.
     bool (*rows)(uint32_t group, er_row_fn fn, void *user);
-    // Both callback types may request files. The owner serializes poll and release.
-    // Borrowed bytes last until release. Named parts select TPF entries by index.
+
+    // update or draw. Copies game path and names. Set decompress for DCX.
+    // NULL, 0 selects the whole file. Otherwise part i selects TPF name names[i].
+    // Returns NULL if invalid or unavailable. Serialize access per request.
     er_file *(*request)(const wchar_t *path, bool decompress, const wchar_t *const *names, size_t count);
+    // Zero-based part. out is required. Only 1 yields borrowed bytes. Retry 0 next tick.
     int (*poll)(er_file *, size_t part, er_bytes *out); // 0 pending, 1 ready, -1 failed
+    // Release once, even on failure or abandonment. Invalidates all parts immediately.
     void (*release)(er_file *);
 
-    // Draw callbacks only. Textures survive frames. Invalid after device replacement.
+    // draw only. Textures survive frames. On generation change discard all old
+    // handles without retiring them, then recreate from source data.
     uint64_t (*generation)(void);
+    // Upload the top mip of a supported 2D DDS. Both uploads copy input and return NULL on failure.
     er_texture *(*dds)(er_bytes bytes);
+    // Tightly packed straight-alpha RGBA8, w and h in 1..16384 pixels.
     er_texture *(*rgba)(const void *pixels, unsigned w, unsigned h);
+    // End client use immediately. The renderer defers GPU resource reclamation.
     void (*retire)(er_texture *);
     void (*quad)(const er_quad *, er_texture *); // NULL texture selects solid color
-    bool (*begin_panel)(er_box screen);          // local coordinates until end_panel, no nesting
+    // No nesting. Only on true, draw in local pixels and call end_panel once in this draw.
+    bool (*begin_panel)(er_box screen);
+    // Composite at opacity 0..1. Border has independent ABGR alpha and pixel thickness.
     void (*end_panel)(float opacity, uint32_t border, float thickness);
-    // Low byte is VK, next byte uses Win32 MOD_* flags.
+    // Low byte VK, next byte exact Win32 MOD_* flags (see keys.h). Query every frame.
+    // pressed=true tests the down edge, false tests held state. Requires focus.
     bool (*key)(unsigned chord, bool pressed);
+    // Centered wide text, 1..127 UTF-16 units. Pixel size 0 uses configured font size.
+    // Color is 0xAABBGGRR, as for quad().
     void (*text)(const wchar_t *, float center_x, float center_y, float size, uint32_t color);
 } er_overlay_api_t;
+// Resolve "er_overlay_api_get" with GetProcAddress. The provider owns the returned table.
 typedef const er_overlay_api_t *(*er_overlay_api_get_t)(void);

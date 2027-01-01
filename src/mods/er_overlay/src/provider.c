@@ -13,6 +13,8 @@ typedef struct subscription {
 } subscription;
 static subscription *clients;
 static uint64_t serial;
+/* Dispatch holds the shared lock across client code on both threads.
+ * Writers wait for callbacks, so neither callback may change subscriptions. */
 static uint64_t subscribe(const er_overlay_client *c) {
     if (!c || (!c->draw && !c->update) || (unsigned)c->layer > ER_ABOVE_UI) return 0;
     subscription *node = malloc(sizeof *node);
@@ -62,6 +64,8 @@ unsigned draw_layers(void) {
 static const ERGameLayout *layout(void) {
     return &game.layout;
 }
+/* Available before the worker finishes scanning. Keep the version, size and
+ * bindings in sync with er_overlay_api.h and ../API.md. */
 __declspec(dllexport) const er_overlay_api_t *er_overlay_api_get(void) {
     static const er_overlay_api_t api = {
         .api_version = 1,
